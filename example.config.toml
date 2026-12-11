@@ -1,0 +1,69 @@
+# Dracula theme
+#
+# Palette (https://draculatheme.com):
+#   background #282a36  current line #44475a  foreground #f8f8f2
+#   comment    #6272a4  cyan    #8be9fd  green  #50fa7b  orange #ffb86c
+#   pink       #ff79c6  purple  #bd93f9  red    #ff5555  yellow #f1fa8c
+#   plus two darker shades: #21222c (input fields, help stripes) and
+#   #2e303e (editor cursor line)
+#
+# The panes use the terminal's own background, so it looks best with a
+# Dracula profile in the terminal.
+[behavior]
+show_hidden = true
+wrap = "word"
+
+[theme]
+# Status bar and editor title bar
+text            = { fg = "#f8f8f2", bg = "#44475a" }
+kind            = { fg = "#8be9fd", bg = "#44475a" }
+key             = { fg = "#ff79c6", bg = "#44475a", modifiers = ["bold"] }
+separator       = { fg = "#6272a4", bg = "#44475a" }
+warning         = { fg = "#ff5555", bg = "#44475a", modifiers = ["bold"] }
+success         = { fg = "#50fa7b", bg = "#44475a" }
+title           = { fg = "#f8f8f2", bg = "#44475a", modifiers = ["bold"] }
+modified        = { fg = "#ffb86c", bg = "#44475a", modifiers = ["bold"] }
+
+# Editor
+line_number     = { fg = "#6272a4", bg = "#282a36" }
+cursor_line     = { bg = "#606591" }
+search_match    = { fg = "#282a36", bg = "#50fa7b" }
+selection       = { fg = "#282a36", bg = "#50fa7b" }
+
+# Popup, search field, filter field
+popup           = { fg = "#f8f8f2", bg = "#44475a" }
+search_box      = { fg = "#f8f8f2", bg = "#21222c" }
+input_note      = { fg = "#ff5555", bg = "#21222c", modifiers = ["italic"] }
+
+# Help page
+help_frame      = { fg = "#f8f8f2", bg = "#282a36" }
+help_header     = { fg = "#bd93f9", modifiers = ["bold"] }
+help_row        = { fg = "#f8f8f2", bg = "#282a36" }
+help_row_alt    = { fg = "#f8f8f2", bg = "#21222c" }
+help_key        = { fg = "#ff79c6", modifiers = ["bold"] }
+help_more       = { fg = "#6272a4", bg = "#282a36" }
+
+# File list and preview
+focus_border    = { fg = "#bd93f9" }
+list_title      = { fg = "#bd93f9", modifiers = ["bold"] }
+list_note       = { fg = "#6272a4", modifiers = ["italic"] }
+dir_entry       = { fg = "#bd93f9", modifiers = ["bold"] }
+clipboard       = { fg = "#ff79c6", modifiers = ["italic"] }
+progress_done   = { fg = "#50fa7b" }
+progress_todo   = { fg = "#6272a4" }
+list_highlight  = { modifiers = ["reversed"] }
+preview_title   = { fg = "#50fa7b", modifiers = ["bold"] }
+preview_note    = { fg = "#6272a4", modifiers = ["italic"] }
+
+# History and bookmark views
+place_entry     = { fg = "#8be9fd" }
+bookmark_marker = { fg = "#f1fa8c", modifiers = ["bold"] }
+
+# Hexdump, by byte class
+hex_offset      = { fg = "#6272a4" }
+hex_separator   = { fg = "#6272a4" }
+hex_null        = { fg = "#6272a4", modifiers = ["dim"] }
+hex_ascii       = { fg = "#8be9fd" }
+hex_space       = { fg = "#50fa7b" }
+hex_control     = { fg = "#ff79c6" }
+hex_high        = { fg = "#ffb86c" }

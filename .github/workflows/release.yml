@@ -1,0 +1,245 @@
+name: Release
+
+# A tag `vX.Y.Z` builds the binaries and publishes a GitHub Release.
+# "Run workflow" (workflow_dispatch) is a dry run: it builds and uploads the
+# archives as workflow artifacts but creates no release.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  meta:
+    name: version check
+    runs-on: ubuntu-latest
+    outputs:
+      name: ${{ steps.meta.outputs.name }}
+      version: ${{ steps.meta.outputs.version }}
+      stem: ${{ steps.meta.outputs.stem }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - id: meta
+        run: |
+          package=$(cargo metadata --no-deps --format-version 1 | jq -c '.packages[0]')
+          name=$(jq -r .name <<<"$package")
+          version=$(jq -r .version <<<"$package")
+          if [[ "$GITHUB_REF_TYPE" == tag && "${GITHUB_REF_NAME#v}" != "$version" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"
+            exit 1
+          fi
+          {
+            echo "name=$name"
+            echo "version=$version"
+            echo "stem=$name-v$version"
+          } >> "$GITHUB_OUTPUT"
+
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  linux:
+    name: build (${{ matrix.platform }})
+    needs: [meta, ci]
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            platform: linux-x86_64
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            platform: linux-arm64
+    runs-on: ${{ matrix.runner }}
+    env:
+      BIN: ${{ needs.meta.outputs.name }}
+      DIST: ${{ needs.meta.outputs.stem }}-${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      # Static musl binary: runs on any distribution, no glibc version needed.
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Smoke test
+        run: |
+          out=$("target/${{ matrix.target }}/release/$BIN" --version)
+          test "$out" = "$BIN ${{ needs.meta.outputs.version }}" || { echo "::error::got '$out'"; exit 1; }
+      - name: Package
+        run: |
+          mkdir "$DIST"
+          cp "target/${{ matrix.target }}/release/$BIN" example.config.toml "$DIST/"
+          if [ -f README.md ]; then cp README.md "$DIST/"; fi
+          tar czf "$DIST.tar.gz" "$DIST"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.platform }}
+          path: ${{ env.DIST }}.tar.gz
+          if-no-files-found: error
+
+  macos:
+    name: build (macos-universal)
+    needs: [meta, ci]
+    runs-on: macos-latest
+    env:
+      BIN: ${{ needs.meta.outputs.name }}
+      DIST: ${{ needs.meta.outputs.stem }}-macos-universal
+      # Signing and notarization run only once these secrets exist (Apple
+      # Developer Program, "Developer ID Application" certificate). Without
+      # them the binary keeps the linker's ad-hoc signature.
+      SIGNING: ${{ secrets.MACOS_CERTIFICATE != '' }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-universal
+      - run: |
+          cargo build --release --locked --target aarch64-apple-darwin
+          cargo build --release --locked --target x86_64-apple-darwin
+      - name: Universal binary
+        run: |
+          mkdir bin
+          lipo -create -output "bin/$BIN" \
+            "target/aarch64-apple-darwin/release/$BIN" \
+            "target/x86_64-apple-darwin/release/$BIN"
+          lipo -archs "bin/$BIN"
+          # The linker ad-hoc signs only the arm64 slice; sign both. A
+          # Developer ID signature (next step) replaces this one.
+          codesign --force --sign - "bin/$BIN"
+
+      - name: Sign (Developer ID)
+        if: env.SIGNING == 'true'
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          keychain_password=$(openssl rand -base64 24)
+          base64 --decode <<<"$MACOS_CERTIFICATE" > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$RUNNER_TEMP/cert.p12" -P "$MACOS_CERTIFICATE_PASSWORD" \
+            -f pkcs12 -k "$keychain" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s \
+            -k "$keychain_password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" \
+            $(security list-keychains -d user | tr -d '"')
+          codesign --force --options runtime --timestamp \
+            --keychain "$keychain" --sign "$MACOS_SIGN_IDENTITY" "bin/$BIN"
+
+      - name: Notarize
+        if: env.SIGNING == 'true'
+        env:
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          base64 --decode <<<"$APPLE_API_KEY" > "$RUNNER_TEMP/api-key.p8"
+          ditto -c -k "bin/$BIN" "$RUNNER_TEMP/notarize.zip"
+          result=$(xcrun notarytool submit "$RUNNER_TEMP/notarize.zip" \
+            --key "$RUNNER_TEMP/api-key.p8" --key-id "$APPLE_API_KEY_ID" \
+            --issuer "$APPLE_API_ISSUER" --wait --output-format json)
+          echo "$result"
+          # A bare binary cannot be stapled; Gatekeeper checks online.
+          test "$(jq -r .status <<<"$result")" = Accepted
+
+      - name: Clean up signing files
+        if: always() && env.SIGNING == 'true'
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+          rm -f "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/api-key.p8" "$RUNNER_TEMP/notarize.zip"
+
+      - name: Verify
+        run: |
+          codesign --verify --verbose "bin/$BIN"
+          test "$(lipo -archs "bin/$BIN")" = "x86_64 arm64"
+          out=$("bin/$BIN" --version)
+          test "$out" = "$BIN ${{ needs.meta.outputs.version }}" || { echo "::error::got '$out'"; exit 1; }
+      - name: Package
+        run: |
+          mkdir "$DIST"
+          cp "bin/$BIN" example.config.toml "$DIST/"
+          if [ -f README.md ]; then cp README.md "$DIST/"; fi
+          tar czf "$DIST.tar.gz" "$DIST"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-macos-universal
+          path: ${{ env.DIST }}.tar.gz
+          if-no-files-found: error
+
+  release:
+    name: publish release
+    needs: [meta, linux, macos]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      NAME: ${{ needs.meta.outputs.name }}
+      STEM: ${{ needs.meta.outputs.stem }}
+      REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+      SIGNED: ${{ secrets.MACOS_CERTIFICATE != '' }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          merge-multiple: true
+      - run: sha256sum *.tar.gz > SHA256SUMS
+      - name: Release notes
+        run: |
+          base="$REPO_URL/releases/download/$GITHUB_REF_NAME"
+          cat > notes.md <<EOF
+          ## Install
+
+          Pick the archive for your platform (\`macos-universal\`, \`linux-x86_64\`, \`linux-arm64\`):
+
+          \`\`\`sh
+          curl -LO $base/$STEM-macos-universal.tar.gz
+          curl -LO $base/SHA256SUMS
+          shasum -a 256 -c SHA256SUMS --ignore-missing
+          tar xzf $STEM-macos-universal.tar.gz
+          ./$STEM-macos-universal/$NAME
+          \`\`\`
+
+          The Linux binaries are statically linked (musl) and run on any distribution.
+          EOF
+          # Only while the macOS binary is not notarized (see the macos job).
+          if [ "$SIGNED" != true ]; then
+          cat >> notes.md <<EOF
+
+          ### macOS: "cannot be verified"
+
+          The macOS binary is not notarized by Apple. Downloaded with \`curl\`
+          (as above) or \`gh release download\` it runs as is. A browser marks
+          the download as quarantined (unpacking passes the mark on) and
+          Gatekeeper blocks it; remove the mark once:
+
+          \`\`\`sh
+          xattr -dr com.apple.quarantine $STEM-macos-universal
+          \`\`\`
+
+          Or allow it under System Settings → Privacy & Security → "Open Anyway".
+          EOF
+          fi
+      - name: Publish
+        run: |
+          flags=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "$NAME $GITHUB_REF_NAME" --notes-file notes.md --generate-notes \
+            "${flags[@]}" *.tar.gz SHA256SUMS
