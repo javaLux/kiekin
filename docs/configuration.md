@@ -36,7 +36,13 @@ wrap = "none"           # soft wrapping in the editor: "none", "word" or "glyph"
 line_numbers = true     # line numbers in the editor
 max_edit_mb = 5         # largest file the editor opens, in MB, 1 to 20
 confirm_delete = true   # ask before deleting; false deletes at once
+start_dir = "~/projects" # directory to start in; not set: the home directory
 ```
+
+`start_dir` takes an absolute path or one starting with `~`; an empty
+string counts as not set. If the directory cannot be opened, kiekin starts
+in the home directory instead, or in the current directory as a last
+resort, and says why in the status bar.
 
 ## Theme
 

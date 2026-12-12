@@ -73,7 +73,8 @@ To clone and build it yourself, see [docs/installation.md](docs/installation.md#
 kiekin
 ```
 
-kiekin starts in your home directory. Select an entry with the arrow keys
+kiekin starts in your home directory, or in `start_dir` from the
+[configuration](docs/configuration.md#behavior). Select an entry with the arrow keys
 or `j`/`k`, open it with Enter, go up with Backspace, and press **F1** at
 any time for the key bindings of the current view. `q` quits.
 

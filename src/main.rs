@@ -167,8 +167,14 @@ fn main() -> Result<ExitCode> {
     theme::init(theme::build(&config.theme));
 
     // Load state before touching the terminal so startup errors print normally.
-    // Starts in the home directory, the current directory is the fallback.
-    let app = App::at_start(dirs::home_dir(), std::env::current_dir)?
+    // Starts in the configured `start_dir`, else in the home directory; the
+    // home and then the current directory are the fallbacks.
+    let home = dirs::home_dir();
+    let start = config
+        .start_dir
+        .as_deref()
+        .map(|dir| paths::expand_home(dir, home.as_deref()));
+    let app = App::at_start(start, home, std::env::current_dir)?
         .with_bookmark_file(bookmarks::default_file())
         .with_behavior(config.behavior);
     let (mut app, displaced) = app.with_config_warnings(&warnings);

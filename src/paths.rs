@@ -16,6 +16,14 @@ pub fn replace_prefix(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
     })
 }
 
+/// `path` with a leading `~` component replaced by `home` ("~/x" →
+/// "<home>/x"); any other path, "~user/x" or a missing `home` leave it
+/// unchanged. Used for `start_dir` from the configuration.
+pub fn expand_home(path: &Path, home: Option<&Path>) -> PathBuf {
+    home.and_then(|home| replace_prefix(path, Path::new("~"), home))
+        .unwrap_or_else(|| path.to_path_buf())
+}
+
 /// The file `name` in the tool's directory below the configuration directory
 /// `config`, or below `~/.config` if there is none; `None` without either.
 pub fn file_in(config: Option<PathBuf>, home: Option<PathBuf>, name: &str) -> Option<PathBuf> {
@@ -62,5 +70,16 @@ mod tests {
         assert_eq!(replace("/a/foobar"), None, "no text prefix");
         assert_eq!(replace("/a"), None);
         assert_eq!(replace("/b/foo"), None);
+    }
+
+    #[test]
+    fn expand_home_replaces_only_a_leading_tilde() {
+        let home = Some(Path::new("/home/u"));
+        let expand = |p: &str| expand_home(Path::new(p), home);
+        assert_eq!(expand("~"), PathBuf::from("/home/u"));
+        assert_eq!(expand("~/a/b"), PathBuf::from("/home/u/a/b"));
+        assert_eq!(expand("/tmp/~"), PathBuf::from("/tmp/~"));
+        assert_eq!(expand("~user/x"), PathBuf::from("~user/x"));
+        assert_eq!(expand_home(Path::new("~/x"), None), PathBuf::from("~/x"));
     }
 }

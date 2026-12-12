@@ -599,7 +599,7 @@ mod tests {
         use crate::config::Warning;
         let cwd = tempfile::tempdir().unwrap();
         fs::write(cwd.path().join("notes.txt"), "x").unwrap();
-        let app = App::at_start(None, || Ok(cwd.path().to_path_buf())).unwrap();
+        let app = App::at_start(None, None, || Ok(cwd.path().to_path_buf())).unwrap();
         let (app, displaced) = app.with_config_warnings(&[
             Warning::new("[theme] dir_entry.fg", "unknown color \"blu\""),
             Warning::new("line 3, column 7", "invalid TOML: expected `=`"),

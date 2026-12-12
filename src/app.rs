@@ -348,29 +348,55 @@ pub const NO_PLACES: &str = "(no other places yet)";
 pub const NO_BOOKMARKS: &str = "(no bookmarks yet – m adds this dir)";
 
 impl App {
-    /// The app at its start directory: `home` (the user's home directory)
-    /// if it is a directory that can be opened, otherwise the directory
-    /// from `current_dir`, with a red message saying why. `current_dir` is
-    /// only asked on the fallback, so a deleted working directory does not
-    /// matter when home works.
+    /// The app at its start directory: the first directory that can be
+    /// opened of `start` (configured `start_dir`, already expanded; `None`
+    /// when not set), `home` (the user's home directory) and the directory
+    /// from `current_dir`. A fallback shows a red message with the first
+    /// reason, the one of the user's own setting if there is one.
+    /// `current_dir` is only asked on the last fallback, so a deleted working
+    /// directory does not matter when an earlier one works.
     pub fn at_start(
+        start: Option<PathBuf>,
         home: Option<PathBuf>,
         current_dir: impl FnOnce() -> std::io::Result<PathBuf>,
     ) -> Result<Self> {
-        let why = match home {
-            None => "Home directory unknown".to_string(),
-            Some(home) if !home.is_dir() => {
-                format!("Home directory not available ({})", home.display())
-            }
-            Some(home) => match Self::new(&home) {
+        let mut first_why = None;
+        if let Some(start) = start {
+            match Self::open_start("Start", Some(start)) {
                 Ok(app) => return Ok(app),
-                Err(err) => format!("Cannot open home directory: {err:#}"),
-            },
+                Err(why) => first_why = Some(why),
+            }
+        }
+        let app = match Self::open_start("Home", home) {
+            Ok(app) => app,
+            Err(why) => {
+                first_why.get_or_insert(why);
+                let dir = current_dir().context("cannot determine the current directory")?;
+                Self::new(dir)?
+            }
         };
-        let dir = current_dir().context("cannot determine the current directory")?;
-        let mut app = Self::new(dir)?;
-        app.show_error(format!("{why}, started in {}", app.cwd.display()));
-        Ok(app)
+        Ok(match first_why {
+            Some(why) => {
+                let mut app = app;
+                app.show_error(format!("{why}, started in {}", app.cwd.display()));
+                app
+            }
+            None => app,
+        })
+    }
+
+    /// The app in `dir`, the `what` ("Start", "Home") directory, or the
+    /// reason why it cannot be used, e.g. "Home directory not available (…)".
+    fn open_start(what: &str, dir: Option<PathBuf>) -> Result<Self, String> {
+        match dir {
+            None => Err(format!("{what} directory unknown")),
+            Some(dir) if !dir.is_dir() => Err(format!(
+                "{what} directory not available ({})",
+                dir.display()
+            )),
+            Some(dir) => Self::new(&dir)
+                .map_err(|err| format!("Cannot open {} directory: {err:#}", what.to_lowercase())),
+        }
     }
 
     pub fn new(dir: impl AsRef<Path>) -> Result<Self> {
@@ -4721,7 +4747,7 @@ mod tests {
     #[test]
     fn the_app_starts_in_the_home_directory() {
         let home = fixture();
-        let app = App::at_start(Some(home.path().to_path_buf()), || {
+        let app = App::at_start(None, Some(home.path().to_path_buf()), || {
             panic!("the current directory is only the fallback")
         })
         .unwrap();
@@ -4730,12 +4756,88 @@ mod tests {
     }
 
     #[test]
+    fn a_configured_start_directory_comes_before_home() {
+        let (start, home) = (fixture(), fixture());
+        let app = App::at_start(
+            Some(start.path().join("beta")),
+            Some(home.path().to_path_buf()),
+            || panic!("the current directory is only the fallback"),
+        )
+        .unwrap();
+        assert_eq!(app.cwd, start.path().join("beta").canonicalize().unwrap());
+        assert_eq!(app.status_message, None);
+    }
+
+    #[test]
+    fn home_is_the_fallback_for_the_start_directory() {
+        use std::os::unix::fs::PermissionsExt;
+        let (start, home) = (fixture(), fixture());
+        let canonical_home = home.path().canonicalize().unwrap();
+        let begin = |dir: PathBuf| {
+            App::at_start(Some(dir), Some(home.path().to_path_buf()), || {
+                panic!("home works")
+            })
+            .unwrap()
+        };
+
+        let missing = start.path().join("missing");
+        let app = begin(missing.clone());
+        assert_eq!(app.cwd, canonical_home);
+        assert_eq!(
+            message(&app),
+            format!(
+                "Start directory not available ({}), started in {}",
+                missing.display(),
+                canonical_home.display()
+            )
+        );
+        assert_eq!(kind(&app), Some(MessageKind::Error));
+
+        // A file is no start directory.
+        let app = begin(start.path().join("b.txt"));
+        assert_eq!(app.cwd, canonical_home);
+        assert!(message(&app).starts_with("Start directory not available"));
+
+        // A directory that cannot be read.
+        let locked = start.path().join("beta");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        let app = begin(locked.clone());
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(app.cwd, canonical_home);
+        assert!(
+            message(&app).starts_with("Cannot open start directory: "),
+            "{}",
+            message(&app)
+        );
+    }
+
+    #[test]
+    fn without_start_and_home_the_current_directory_is_used() {
+        let (start, cwd) = (fixture(), fixture());
+        let missing = start.path().join("missing");
+        let app =
+            App::at_start(Some(missing.clone()), None, || Ok(cwd.path().to_path_buf())).unwrap();
+        let canonical_cwd = cwd.path().canonicalize().unwrap();
+        assert_eq!(app.cwd, canonical_cwd);
+        // The reason of the user's own setting, not "Home directory unknown".
+        assert_eq!(
+            message(&app),
+            format!(
+                "Start directory not available ({}), started in {}",
+                missing.display(),
+                canonical_cwd.display()
+            )
+        );
+    }
+
+    #[test]
     fn the_current_directory_is_the_fallback_for_home() {
         use std::os::unix::fs::PermissionsExt;
         let (home, cwd) = (fixture(), fixture());
         let canonical_cwd = cwd.path().canonicalize().unwrap();
-        let start =
-            |home: Option<PathBuf>| App::at_start(home, || Ok(cwd.path().to_path_buf())).unwrap();
+        let start = |home: Option<PathBuf>| {
+            App::at_start(None, home, || Ok(cwd.path().to_path_buf())).unwrap()
+        };
 
         let app = start(None);
         assert_eq!(app.cwd, canonical_cwd);
@@ -4770,7 +4872,7 @@ mod tests {
 
     #[test]
     fn without_home_and_current_directory_the_start_fails() {
-        let result = App::at_start(None, || Err(std::io::Error::other("gone")));
+        let result = App::at_start(None, None, || Err(std::io::Error::other("gone")));
         let err = result.err().map(|e| format!("{e:#}"));
         assert_eq!(
             err.as_deref(),
@@ -4916,7 +5018,7 @@ mod tests {
     #[test]
     fn config_warnings_displace_the_home_fallback_message() {
         let cwd = fixture();
-        let app = App::at_start(None, || Ok(cwd.path().to_path_buf())).unwrap();
+        let app = App::at_start(None, None, || Ok(cwd.path().to_path_buf())).unwrap();
         let (app, displaced) =
             app.with_config_warnings(&[Warning::new("line 2, column 5", "invalid TOML: x")]);
         assert!(

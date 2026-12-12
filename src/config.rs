@@ -18,6 +18,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::RangeInclusive;
+use std::path::{Component, Path, PathBuf};
 
 use toml::{Table, Value};
 
@@ -267,6 +268,10 @@ impl Allowed {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Config {
     pub behavior: Behavior,
+    /// `[behavior] start_dir`: the directory to start in, absolute or with a
+    /// leading `~` (not expanded here, see `paths::expand_home`). `None`
+    /// starts in the home directory. Kept out of `Behavior`, which is `Copy`.
+    pub start_dir: Option<PathBuf>,
     /// Overridden theme fields by name; fields not listed keep the default.
     pub theme: BTreeMap<&'static str, StyleSpec>,
 }
@@ -327,7 +332,7 @@ pub fn parse(text: &str, theme_fields: &[(&'static str, Allowed)]) -> (Config, V
             continue;
         };
         if section == BEHAVIOR {
-            parse_behavior(table, &mut config.behavior, &mut warnings);
+            parse_behavior(table, &mut config, &mut warnings);
         } else {
             parse_theme(table, theme_fields, &mut config.theme, &mut warnings);
         }
@@ -352,7 +357,8 @@ fn syntax_warning(text: &str, err: &toml::de::Error) -> Warning {
     Warning::new(location, format!("invalid TOML: {message}"))
 }
 
-fn parse_behavior(table: Table, behavior: &mut Behavior, warnings: &mut Vec<Warning>) {
+fn parse_behavior(table: Table, config: &mut Config, warnings: &mut Vec<Warning>) {
+    let behavior = &mut config.behavior;
     for (key, value) in table {
         let result = match key.as_str() {
             "show_hidden" => as_bool(&value).map(|v| behavior.show_hidden = v),
@@ -362,6 +368,7 @@ fn parse_behavior(table: Table, behavior: &mut Behavior, warnings: &mut Vec<Warn
             "line_numbers" => as_bool(&value).map(|v| behavior.line_numbers = v),
             "max_edit_mb" => in_range(&value, &EDIT_SIZE_MB).map(|v| behavior.max_edit_mb = v),
             "confirm_delete" => as_bool(&value).map(|v| behavior.confirm_delete = v),
+            "start_dir" => as_start_dir(&value).map(|v| config.start_dir = v),
             _ => Err("unknown key".to_string()),
         };
         if let Err(reason) = result {
@@ -474,6 +481,27 @@ fn as_wrap(value: &Value) -> Result<Wrap, String> {
         return Err(expected("\"none\", \"word\" or \"glyph\"", value));
     };
     lookup(&WRAPS, text).ok_or_else(|| format!("unknown mode \"{text}\" (none, word, glyph)"))
+}
+
+/// `start_dir`: an absolute path or one whose first component is `~`; the
+/// empty string means "not set" (like an empty `KIEKIN_CONFIG`). Relative
+/// paths are rejected, since it is unclear what they would be relative to.
+fn as_start_dir(value: &Value) -> Result<Option<PathBuf>, String> {
+    let Some(text) = value.as_str() else {
+        return Err(expected("a path", value));
+    };
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let path = Path::new(text);
+    let from_home = path.components().next() == Some(Component::Normal("~".as_ref()));
+    if path.is_absolute() || from_home {
+        Ok(Some(path.to_path_buf()))
+    } else {
+        Err(format!(
+            "must be an absolute path or start with ~, got \"{text}\""
+        ))
+    }
 }
 
 fn as_color(value: &Value) -> Result<ColorSetting, String> {
@@ -630,7 +658,13 @@ pub fn default_toml(behavior: &Behavior, theme: &[(&str, Allowed, StyleSpec)]) -
         "# Ask before deleting in the file list ('d'); false deletes at once,\n\
          # also directories with all their contents.\n",
     );
-    out.push_str(&format!("confirm_delete = {}\n\n", behavior.confirm_delete));
+    out.push_str(&format!("confirm_delete = {}\n", behavior.confirm_delete));
+    out.push_str(
+        "# Directory to start in: an absolute path or one starting with \"~\".\n\
+         # Not set: the home directory. If it cannot be opened, kiekin starts in\n\
+         # the home directory, then in the current directory.\n\
+         # start_dir = \"~/projects\"\n\n",
+    );
 
     out.push_str(&format!("[{THEME}]\n"));
     out.push_str(
@@ -1047,9 +1081,54 @@ mod tests {
         assert_eq!(config.theme["text"], theme[0].2);
         assert_eq!(config.theme["cursor_line"], theme[1].2);
         assert!(!config.theme.contains_key("preview_note"));
+        assert_eq!(config.start_dir, None);
         assert!(
             text.lines().all(|line| line.chars().count() <= 80),
             "{text}"
         );
+    }
+
+    #[test]
+    fn default_toml_shows_start_dir_commented_out() {
+        let text = default_toml(&Behavior::default(), &[]);
+        assert!(text.contains("\n# start_dir = \"~/projects\"\n"), "{text}");
+        // Uncommented, the example is a valid value.
+        let config = parse_ok(&text.replace("# start_dir", "start_dir"));
+        assert_eq!(config.start_dir, Some(PathBuf::from("~/projects")));
+    }
+
+    #[test]
+    fn start_dir_is_absolute_or_starts_with_a_tilde() {
+        let start_dir =
+            |text: &str| parse_ok(&format!("[behavior]\nstart_dir = {text}\n")).start_dir;
+        assert_eq!(start_dir("\"/tmp/demo\""), Some(PathBuf::from("/tmp/demo")));
+        assert_eq!(start_dir("\"~\""), Some(PathBuf::from("~")));
+        assert_eq!(start_dir("\"~/a b/c\""), Some(PathBuf::from("~/a b/c")));
+        assert_eq!(start_dir("\"\""), None, "empty means not set");
+        assert_eq!(parse_ok("").start_dir, None);
+    }
+
+    #[test]
+    fn invalid_start_dirs_are_reported_and_ignored() {
+        for (text, reason) in [
+            (
+                "\"projects\"",
+                "must be an absolute path or start with ~, got \"projects\"",
+            ),
+            (
+                "\"./x\"",
+                "must be an absolute path or start with ~, got \"./x\"",
+            ),
+            (
+                "\"~user/x\"",
+                "must be an absolute path or start with ~, got \"~user/x\"",
+            ),
+            ("42", "expected a path, got integer"),
+        ] {
+            let (config, found) = parse(&format!("[behavior]\nstart_dir = {text}\n"), FIELDS);
+            assert_eq!(config.start_dir, None, "{text}");
+            let found: Vec<String> = found.iter().map(Warning::to_string).collect();
+            assert_eq!(found, [format!("[behavior] start_dir: {reason}")], "{text}");
+        }
     }
 }
