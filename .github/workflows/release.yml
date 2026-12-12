@@ -80,7 +80,7 @@ jobs:
           cp "target/${{ matrix.target }}/release/$BIN" example.config.toml "$DIST/"
           if [ -f README.md ]; then cp README.md "$DIST/"; fi
           tar czf "$DIST.tar.gz" "$DIST"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist-${{ matrix.platform }}
           path: ${{ env.DIST }}.tar.gz
@@ -175,7 +175,7 @@ jobs:
           cp "bin/$BIN" example.config.toml "$DIST/"
           if [ -f README.md ]; then cp README.md "$DIST/"; fi
           tar czf "$DIST.tar.gz" "$DIST"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist-macos-universal
           path: ${{ env.DIST }}.tar.gz
@@ -195,7 +195,7 @@ jobs:
       REPO_URL: ${{ github.server_url }}/${{ github.repository }}
       SIGNED: ${{ secrets.MACOS_CERTIFICATE != '' }}
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: dist-*
           merge-multiple: true
