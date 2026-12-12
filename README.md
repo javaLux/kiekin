@@ -13,10 +13,9 @@ contents or a hexdump. A built-in editor, a filter, bookmarks, a history and
 copy/move/rename/delete are all one key away. It is a single small binary
 written in Rust, with no runtime dependencies.
 
-<!-- TODO: demo GIF -->
-![File list with a hexdump preview](docs/kiekin-viewer.png)
+![kiekin demo: browsing, previews, filter and editor](docs/demo.gif)
 
-> The screenshot shows the Dracula theme from `example.config.toml`.
+> The demo shows the Dracula theme from `example.config.toml`.
 
 ## Features
 

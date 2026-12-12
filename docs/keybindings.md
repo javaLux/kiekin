@@ -5,6 +5,8 @@
 The most important keys at a glance. **F1** shows the complete list for the
 current view.
 
+![File list with a hexdump preview](kiekin-viewer.png)
+
 ![Context help (F1)](kiekin-viewer-help.png)
 
 ## File list and preview
