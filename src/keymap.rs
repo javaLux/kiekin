@@ -145,6 +145,8 @@ pub enum Action {
     ToggleBookmark,
     /// Removes the selected bookmark in the bookmark view ('d').
     RemoveBookmark,
+    /// Opens a new terminal window in `cwd` ('t').
+    OpenTerminal,
     /// Esc in the history or bookmark view: drops an applied filter, else
     /// goes back to the files.
     Back,
@@ -508,7 +510,7 @@ const CLIPBOARD_HINT_ACTIONS: [Action; 2] = [Action::Paste, Action::ClearClipboa
 /// Keys shared by the place views in the list pane (history 'H',
 /// bookmarks 'B'). Keys that act on files or the current directory
 /// (Backspace, ".", Tab, e, F5) are left out on purpose: they do nothing
-/// there.
+/// there. 't' opens the terminal in the selected place, not in `cwd`.
 const PLACES: &[Binding] = &[
     Binding {
         action: Action::Open,
@@ -534,6 +536,16 @@ const PLACES: &[Binding] = &[
         help: Some(Help {
             keys: "/",
             description: "filter by path",
+            hint: false,
+        }),
+    },
+    Binding {
+        action: Action::OpenTerminal,
+        // Plain like in the file list: Ctrl/Alt combinations start nothing.
+        keys: &[Key::plain(KeyCode::Char('t'))],
+        help: Some(Help {
+            keys: "t",
+            description: "open terminal in selected place",
             hint: false,
         }),
     },
@@ -750,6 +762,16 @@ const VIEWER_SHARED: &[Binding] = &[
         help: Some(Help {
             keys: "F5",
             description: "refresh",
+            hint: false,
+        }),
+    },
+    Binding {
+        action: Action::OpenTerminal,
+        // Plain like the file keys: Ctrl/Alt combinations start nothing.
+        keys: &[Key::plain(KeyCode::Char('t'))],
+        help: Some(Help {
+            keys: "t",
+            description: "open terminal in cwd",
             hint: false,
         }),
     },
@@ -1347,6 +1369,7 @@ mod tests {
             (KeyCode::Enter, Action::Open, VIEWER_OPEN),
             (KeyCode::Tab, Action::ToggleFocus, VIEWER_SHARED),
             (KeyCode::F(5), Action::Refresh, VIEWER_SHARED),
+            (KeyCode::Char('t'), Action::OpenTerminal, VIEWER_SHARED),
             (KeyCode::Char('q'), Action::Quit, VIEWER_QUIT),
         ];
         for (code, action, table) in cases {
@@ -1362,6 +1385,39 @@ mod tests {
             assert_eq!(defined, 1, "{action:?}");
             assert!(GLOBAL.iter().all(|b| b.action != action), "{action:?}");
         }
+    }
+
+    #[test]
+    fn t_opens_a_terminal_in_the_viewer_and_the_place_views_only() {
+        let t = plain(KeyCode::Char('t'));
+        for &mode in MODES {
+            let expected = matches!(
+                mode,
+                Mode::ViewerList | Mode::ViewerPreview | Mode::History | Mode::Bookmarks
+            )
+            .then_some(Action::OpenTerminal);
+            assert_eq!(action_for(mode, &t), expected, "{mode:?}");
+            // Ctrl+T is the editor's "top of file", never a terminal.
+            assert_ne!(
+                action_for(
+                    mode,
+                    &KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL)
+                ),
+                Some(Action::OpenTerminal),
+                "{mode:?}"
+            );
+        }
+        let defined = |table: &[Binding]| {
+            table
+                .iter()
+                .filter(|b| b.action == Action::OpenTerminal)
+                .count()
+        };
+        assert_eq!(defined(VIEWER_SHARED), 1);
+        assert_eq!(defined(PLACES), 1);
+        assert_eq!(defined(HISTORY), 0);
+        assert_eq!(defined(BOOKMARKS), 0);
+        assert_eq!(defined(GLOBAL), 0);
     }
 
     #[test]
@@ -1418,6 +1474,8 @@ mod tests {
             (KeyCode::Home, Some(Action::ScrollTop)),
             (KeyCode::End, Some(Action::ScrollBottom)),
             (KeyCode::Char('m'), Some(Action::ToggleBookmark)),
+            // In the selected place, not in `cwd`.
+            (KeyCode::Char('t'), Some(Action::OpenTerminal)),
             // Keys that act on files or on `cwd` do nothing here.
             (KeyCode::Backspace, None),
             (KeyCode::Char('.'), None),
@@ -1439,7 +1497,8 @@ mod tests {
         assert_eq!(
             help_text(&entries(Mode::History)),
             "j/k ↑/↓ move · PgUp/PgDn page · Home/End first/last · Enter go to · \
-             Esc back · / filter by path · H close · m bookmark selected · q quit · F1 help"
+             Esc back · / filter by path · t open terminal in selected place · H close · \
+             m bookmark selected · q quit · F1 help"
         );
         // Esc in the normal list only clears the clipboard.
         assert_eq!(
@@ -1470,6 +1529,7 @@ mod tests {
             (KeyCode::Tab, None),
             (KeyCode::Char('e'), None),
             (KeyCode::F(5), None),
+            (KeyCode::Char('t'), Some(Action::OpenTerminal)),
             (KeyCode::Char('H'), None),
             (KeyCode::Char('m'), None),
         ];
@@ -1483,7 +1543,8 @@ mod tests {
         assert_eq!(
             help_text(&entries(Mode::Bookmarks)),
             "j/k ↑/↓ move · PgUp/PgDn page · Home/End first/last · Enter go to · \
-             Esc back · / filter by path · d remove · B close · q quit · F1 help"
+             Esc back · / filter by path · t open terminal in selected place · d remove · \
+             B close · q quit · F1 help"
         );
         assert_eq!(Mode::Bookmarks.title(), "Bookmarks");
     }
@@ -1952,7 +2013,8 @@ mod tests {
              Backspace up · . show/hide hidden · / filter by name · H recent places · \
              B bookmarks · m bookmark cwd · n new file · N new directory · r rename · \
              d delete · c mark for copy · x mark for move · p paste here · \
-             Esc clear clipboard · Tab switch pane · F5 refresh · q quit · F1 help"
+             Esc clear clipboard · Tab switch pane · F5 refresh · t open terminal in cwd · \
+             q quit · F1 help"
         );
         assert_eq!(
             help_text(&entries(Mode::NameInput)),
@@ -1969,7 +2031,8 @@ mod tests {
         assert_eq!(
             help_text(&entries(Mode::ViewerPreview)),
             "j/k ↑/↓ scroll · PgUp/PgDn page · Home/End top/bottom · \
-             Enter open dir / edit file · Tab switch pane · F5 refresh · q quit · F1 help"
+             Enter open dir / edit file · Tab switch pane · F5 refresh · \
+             t open terminal in cwd · q quit · F1 help"
         );
         assert_eq!(
             help_text(&entries(Mode::Editor)),

@@ -27,6 +27,8 @@ written in Rust, with no runtime dependencies.
 - **History** of the session's directories and **bookmarks** that persist across sessions.
 - **File management**: create (several at once, separated by `;`), rename, delete with confirmation.
 - **Copy and move** via a clipboard across directories; pasting runs in the background, cancellable.
+- **Terminal here**: `t` opens a new terminal window in the current directory,
+  or in the selected bookmark or history entry.
 - **Safe by design**: nothing is ever overwritten, symlinks are never followed.
 - **Context help** on F1, generated from the actual key bindings.
 - **Configurable** behavior and colors through an optional TOML file.
@@ -104,7 +106,7 @@ wrong, please open an [issue](https://github.com/javaLux/kiekin/issues).
 ## Documentation
 
 - [Key bindings](docs/keybindings.md): all keys per view, terminal quirks and good-to-know behavior
-- [Configuration](docs/configuration.md): config file location, `[behavior]` settings, bookmarks
+- [Configuration](docs/configuration.md): config file location, `[behavior]` settings, terminal, bookmarks
 - [Themes](docs/themes.md): the Dracula theme, single colors and color formats
 - [Installation](docs/installation.md): checksums, macOS Gatekeeper, building from source
 

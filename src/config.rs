@@ -22,6 +22,7 @@ use std::path::{Component, Path, PathBuf};
 
 use toml::{Table, Value};
 
+use crate::terminal::{Custom, Source};
 use crate::{editor_io, history};
 
 /// Allowed number of places in the session history.
@@ -272,6 +273,9 @@ pub struct Config {
     /// leading `~` (not expanded here, see `paths::expand_home`). `None`
     /// starts in the home directory. Kept out of `Behavior`, which is `Copy`.
     pub start_dir: Option<PathBuf>,
+    /// `[behavior] terminal`: the command 't' runs to open a terminal.
+    /// `None` uses the platform's defaults; `KIEKIN_TERMINAL` overrides it.
+    pub terminal: Option<Custom>,
     /// Overridden theme fields by name; fields not listed keep the default.
     pub theme: BTreeMap<&'static str, StyleSpec>,
 }
@@ -369,6 +373,7 @@ fn parse_behavior(table: Table, config: &mut Config, warnings: &mut Vec<Warning>
             "max_edit_mb" => in_range(&value, &EDIT_SIZE_MB).map(|v| behavior.max_edit_mb = v),
             "confirm_delete" => as_bool(&value).map(|v| behavior.confirm_delete = v),
             "start_dir" => as_start_dir(&value).map(|v| config.start_dir = v),
+            "terminal" => as_terminal(&value).map(|v| config.terminal = v),
             _ => Err("unknown key".to_string()),
         };
         if let Err(reason) = result {
@@ -502,6 +507,15 @@ fn as_start_dir(value: &Value) -> Result<Option<PathBuf>, String> {
             "must be an absolute path or start with ~, got \"{text}\""
         ))
     }
+}
+
+/// `terminal`: a command line (see `terminal::split_command`); the empty
+/// string means "not set".
+fn as_terminal(value: &Value) -> Result<Option<Custom>, String> {
+    let Some(text) = value.as_str() else {
+        return Err(expected("a command", value));
+    };
+    Custom::parse(text, Source::Config)
 }
 
 fn as_color(value: &Value) -> Result<ColorSetting, String> {
@@ -663,7 +677,14 @@ pub fn default_toml(behavior: &Behavior, theme: &[(&str, Allowed, StyleSpec)]) -
         "# Directory to start in: an absolute path or one starting with \"~\".\n\
          # Not set: the home directory. If it cannot be opened, kiekin starts in\n\
          # the home directory, then in the current directory.\n\
-         # start_dir = \"~/projects\"\n\n",
+         # start_dir = \"~/projects\"\n",
+    );
+    out.push_str(
+        "# Command 't' runs to open a terminal in the current directory; {dir}\n\
+         # is replaced by the directory. \"...\" or '...' group words, no shell.\n\
+         # Not set: Terminal.app (macOS), $TERMINAL or a known terminal (Linux),\n\
+         # Windows Terminal or cmd.exe (Windows). KIEKIN_TERMINAL overrides it.\n\
+         # terminal = \"open -a iTerm {dir}\"\n\n",
     );
 
     out.push_str(&format!("[{THEME}]\n"));
@@ -1106,6 +1127,53 @@ mod tests {
         assert_eq!(start_dir("\"~/a b/c\""), Some(PathBuf::from("~/a b/c")));
         assert_eq!(start_dir("\"\""), None, "empty means not set");
         assert_eq!(parse_ok("").start_dir, None);
+    }
+
+    #[test]
+    fn terminal_is_a_command_line() {
+        let terminal = |text: &str| parse_ok(&format!("[behavior]\nterminal = {text}\n")).terminal;
+        assert_eq!(
+            terminal(r#"'open -a "Ghostty" {dir}'"#),
+            Some(Custom {
+                words: vec!["open".into(), "-a".into(), "Ghostty".into(), "{dir}".into()],
+                source: Source::Config,
+            })
+        );
+        assert_eq!(terminal("\"\""), None, "empty means not set");
+        assert_eq!(parse_ok("").terminal, None);
+    }
+
+    #[test]
+    fn invalid_terminals_are_reported_and_ignored() {
+        for (text, reason) in [
+            (r#"'open "x'"#, "unclosed quote \""),
+            (r#"'"" x'"#, "the program name is empty"),
+            ("[\"open\"]", "expected a command, got array"),
+        ] {
+            let (config, found) = parse(&format!("[behavior]\nterminal = {text}\n"), FIELDS);
+            assert_eq!(config.terminal, None, "{text}");
+            let found: Vec<String> = found.iter().map(Warning::to_string).collect();
+            assert_eq!(found, [format!("[behavior] terminal: {reason}")], "{text}");
+        }
+    }
+
+    #[test]
+    fn default_toml_shows_terminal_commented_out() {
+        let text = default_toml(&Behavior::default(), &[]);
+        assert!(
+            text.contains("\n# terminal = \"open -a iTerm {dir}\"\n"),
+            "{text}"
+        );
+        let config = parse_ok(&text.replace("# terminal =", "terminal ="));
+        assert_eq!(
+            config.terminal.map(|custom| custom.words),
+            Some(vec![
+                "open".into(),
+                "-a".into(),
+                "iTerm".into(),
+                "{dir}".into()
+            ])
+        );
     }
 
     #[test]

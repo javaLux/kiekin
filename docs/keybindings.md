@@ -21,6 +21,7 @@ current view.
 | `/` | Filter the list (Tab switches name, text and regex) |
 | `.` | Show or hide dotfiles |
 | `F5` | Reload the directory |
+| `t` | Open a new terminal window in the current directory ([which terminal](configuration.md#terminal)) |
 | `q` | Quit |
 
 ## History and bookmarks
@@ -32,6 +33,7 @@ current view.
 | `m` | Bookmark the current directory or remove the bookmark (in the history: the selected one) |
 | `d` | Remove a bookmark (in the bookmark view) |
 | `Enter` / `Esc` | Go to the selected place / back to the file list |
+| `t` | Open a new terminal window in the selected place (the view stays open) |
 
 ## File management
 

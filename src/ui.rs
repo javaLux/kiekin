@@ -1456,7 +1456,7 @@ mod tests {
     fn help_stripes_stay_with_their_rows_when_scrolling() {
         let dir = tempfile::tempdir().unwrap();
         let mut app = viewer_help(dir.path());
-        // 8 rows: hint line, two borders, header → 4 table rows of 22. The
+        // 8 rows: hint line, two borders, header → 4 table rows of 23. The
         // scroll logic and the renderer agree on that number.
         assert_eq!(visible_rows(8), 4);
         app.set_viewport_height(8);
@@ -1464,7 +1464,7 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(80, 8)).unwrap();
         let mut state = ListStates::default();
 
-        for offset in 0..=18 {
+        for offset in 0..=19 {
             terminal.draw(|f| render(f, &app, &mut state)).unwrap();
             let rows = screen(&terminal);
             let buffer = terminal.backend().buffer();
@@ -1482,12 +1482,12 @@ mod tests {
                 );
             }
             // A subtle position on the bottom border shows there is more.
-            let position = format!(" {}–{} / 22 ", offset + 1, offset + 4);
+            let position = format!(" {}–{} / 23 ", offset + 1, offset + 4);
             assert!(rows[6].contains(&position), "{rows:#?}");
             app.handle_key(KeyCode::Char('j'));
         }
         // At the end, further scrolling does nothing.
-        assert_eq!(app.help.as_ref().unwrap().offset(), 18);
+        assert_eq!(app.help.as_ref().unwrap().offset(), 19);
     }
 
     #[test]
@@ -1497,23 +1497,23 @@ mod tests {
         let entries = keymap::entries(Mode::ViewerList);
         app.set_viewport_height(8);
         app.handle_key(KeyCode::End);
-        assert_eq!(app.help.as_ref().unwrap().offset(), 18);
+        assert_eq!(app.help.as_ref().unwrap().offset(), 19);
 
         // Taller (6 table rows): the last row moves to the bottom, nothing
         // is left empty below it.
         let rows = draw(&app, 80, 10);
-        assert!(inner_text(&rows, 2).starts_with(entries[16].0), "{rows:#?}");
-        assert!(inner_text(&rows, 7).starts_with(entries[21].0), "{rows:#?}");
-        assert!(rows[8].contains(" 17–22 / 22 "), "{rows:#?}");
+        assert!(inner_text(&rows, 2).starts_with(entries[17].0), "{rows:#?}");
+        assert!(inner_text(&rows, 7).starts_with(entries[22].0), "{rows:#?}");
+        assert!(rows[8].contains(" 18–23 / 23 "), "{rows:#?}");
 
         // Everything fits: the whole table from the first entry.
         let rows = draw(&app, 80, 28);
         assert!(inner_text(&rows, 2).starts_with(entries[0].0), "{rows:#?}");
         assert!(
-            inner_text(&rows, 23).starts_with(entries[21].0),
+            inner_text(&rows, 24).starts_with(entries[22].0),
             "{rows:#?}"
         );
-        assert_eq!(inner_text(&rows, 24).trim(), "", "{rows:#?}");
+        assert_eq!(inner_text(&rows, 25).trim(), "", "{rows:#?}");
         assert!(!rows[26].contains(" / "), "{rows:#?}");
     }
 
@@ -1554,7 +1554,7 @@ mod tests {
             draw(&app, w, h);
         }
         let rows = draw(&app, 20, 6);
-        assert!(rows[4].contains("/ 22"), "{rows:#?}");
+        assert!(rows[4].contains("/ 23"), "{rows:#?}");
     }
 
     // --- name filter ("/") ---

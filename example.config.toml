@@ -12,6 +12,8 @@
 [behavior]
 show_hidden = true
 wrap = "word"
+# Terminal for 't' (not set: the system's default terminal).
+# terminal = "open -a iTerm {dir}"
 
 [theme]
 # Status bar and editor title bar

@@ -20,6 +20,7 @@ mod paths;
 mod prompt;
 mod search;
 mod statusbar;
+mod terminal;
 mod theme;
 mod transfer;
 mod ui;
@@ -36,6 +37,7 @@ use ratatui::DefaultTerminal;
 use crate::app::App;
 use crate::cli::{CliAction, ConfigChoice, HelpLevel};
 use crate::config::{Behavior, Warning};
+use crate::terminal::Custom;
 use crate::ui::ListStates;
 
 /// Exit code of `--check-config` when the configuration has warnings.
@@ -160,7 +162,14 @@ fn main() -> Result<ExitCode> {
 
     // Read once; a missing or broken file never stops the start.
     let loaded = config_io::load_choice(&choice, config_io::default_file());
-    let (config, warnings) = (loaded.config, loaded.warnings);
+    let (config, mut warnings) = (loaded.config, loaded.warnings);
+    // `KIEKIN_TERMINAL` beats the file; a broken value is reported like a
+    // config problem and the file's setting (or the default) is used.
+    let env_terminal = Custom::from_env(std::env::var_os(terminal::ENV)).unwrap_or_else(|why| {
+        warnings.push(Warning::new(terminal::ENV, why));
+        None
+    });
+    let terminal = env_terminal.or(config.terminal.clone());
     // Declared before the terminal, so it is dropped (and writes) after the
     // terminal was restored, on every way out of `main`.
     let mut report = WarningReport::new(&warnings, io::stderr());
@@ -176,7 +185,8 @@ fn main() -> Result<ExitCode> {
         .map(|dir| paths::expand_home(dir, home.as_deref()));
     let app = App::at_start(start, home, std::env::current_dir)?
         .with_bookmark_file(bookmarks::default_file())
-        .with_behavior(config.behavior);
+        .with_behavior(config.behavior)
+        .with_terminal(terminal);
     let (mut app, displaced) = app.with_config_warnings(&warnings);
     report.push_note(displaced);
 

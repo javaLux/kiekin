@@ -110,7 +110,7 @@ mod tests {
     fn scrolling_respects_the_bounds() {
         let mut page = HelpPage::new(Mode::ViewerList);
         let len = page.items().len();
-        assert_eq!(len, 22);
+        assert_eq!(len, 23);
         let visible = 3;
         let max = len - visible;
 

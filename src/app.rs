@@ -32,6 +32,7 @@ use crate::loader::{Loaded, Loader};
 use crate::prompt::{DeleteQuestion, NameInput, Prompt, Purpose};
 use crate::search::SearchMode;
 use crate::statusbar::MessageKind;
+use crate::terminal::{self, Platform, Poll};
 use crate::theme;
 use crate::transfer::{Event, Job, Progress, Transfer};
 
@@ -248,6 +249,10 @@ pub struct App {
     /// How long a selection change waits for its preview before showing
     /// "loading…" (`PREVIEW_WAIT`).
     preview_wait: Duration,
+    /// The user's terminal command ('t'); `None` uses the defaults.
+    terminal: Option<terminal::Custom>,
+    /// The terminal opened last, watched until it is clearly running.
+    terminal_launch: Option<terminal::Pending>,
     pub should_quit: bool,
 }
 
@@ -261,6 +266,10 @@ const PREVIEW_WAIT: Duration = Duration::from_secs(10);
 
 /// How often the main loop looks for a preview read in the background.
 const PREVIEW_TICK: Duration = Duration::from_millis(50);
+
+/// How often the main loop checks a just opened terminal for an early
+/// failure.
+const TERMINAL_TICK: Duration = Duration::from_millis(100);
 
 /// A paste running in the background and what it has done so far; the
 /// message at the end is built from it (`App::finish_paste`).
@@ -440,6 +449,8 @@ impl App {
             files_stale: false,
             loader: Loader::default(),
             preview_wait: PREVIEW_WAIT,
+            terminal: None,
+            terminal_launch: None,
             should_quit: false,
         };
         // The start directory is a visited place too, so the way back to
@@ -472,6 +483,13 @@ impl App {
         }
         // The text preview depends on the tab width.
         self.refresh_preview();
+        self
+    }
+
+    /// Uses `custom` to open terminals ('t'), from `KIEKIN_TERMINAL` or the
+    /// configuration; `None` tries the platform's defaults.
+    pub fn with_terminal(mut self, custom: Option<terminal::Custom>) -> Self {
+        self.terminal = custom;
         self
     }
 
@@ -655,6 +673,7 @@ impl App {
             Action::Back => self.close_places(),
             Action::Parent => self.parent(),
             Action::Refresh => self.refresh(),
+            Action::OpenTerminal => self.open_terminal(),
             Action::ToggleHidden => self.toggle_hidden(),
             Action::FilterStart => self.start_filter(),
             Action::FilterApply => self.apply_filter(),
@@ -1401,7 +1420,16 @@ impl App {
             .loader
             .is_waiting()
             .then(|| Instant::now() + PREVIEW_TICK);
-        editor.into_iter().chain(paste).chain(preview).min()
+        let terminal = self
+            .terminal_launch
+            .as_ref()
+            .map(|_| Instant::now() + TERMINAL_TICK);
+        editor
+            .into_iter()
+            .chain(paste)
+            .chain(preview)
+            .chain(terminal)
+            .min()
     }
 
     /// Lets time-based state (messages) expire and takes in what a running
@@ -1416,6 +1444,55 @@ impl App {
         }
         if let Some(loaded) = self.loader.poll() {
             self.apply_loaded(loaded);
+        }
+        if let Some(launch) = &self.terminal_launch {
+            match launch.poll(now) {
+                Poll::Waiting => {}
+                Poll::Done => self.terminal_launch = None,
+                Poll::Failed(message) => {
+                    self.terminal_launch = None;
+                    self.show_error(message);
+                }
+            }
+        }
+    }
+
+    /// Opens a terminal window ('t'), detached: kiekin keeps running.
+    /// Whether it failed right after the start shows in `tick`. In the file
+    /// list and the preview it opens in `cwd`; in a place view in the
+    /// selected place, and the view stays open. A place that cannot be
+    /// opened is only reported (removing it is Enter's job): starting a
+    /// terminal there would blame the terminal for it.
+    fn open_terminal(&mut self) {
+        let dir = match self.places_open() {
+            None => self.cwd.clone(),
+            Some(_) => {
+                let Some(entry) = self.selected_entry() else {
+                    return;
+                };
+                if fs::read_dir(&entry.path).is_err() {
+                    let message = format!("Not available: {}", entry.name);
+                    self.show_error(message);
+                    return;
+                }
+                entry.path.clone()
+            }
+        };
+        let source = self.terminal.as_ref().map(|custom| custom.source);
+        let started = terminal::candidates(
+            Platform::current(),
+            self.terminal.as_ref(),
+            |name| std::env::var_os(name),
+            &dir,
+        )
+        .and_then(|launches| terminal::spawn(&launches, &dir, source));
+        match started {
+            Ok(pending) => {
+                self.terminal_launch = Some(pending);
+                let shown = display_path(&dir, self.home.as_deref());
+                self.show_info(format!("Opened terminal in {shown}"));
+            }
+            Err(err) => self.show_error(terminal::describe(&err, source)),
         }
     }
 
@@ -3535,7 +3612,7 @@ mod tests {
         app.handle_key(KeyCode::PageDown);
         assert_eq!(offset(&app), 2);
         app.handle_key(KeyCode::End);
-        assert_eq!(offset(&app), 20);
+        assert_eq!(offset(&app), 21);
         app.handle_key(KeyCode::Home);
         assert_eq!(offset(&app), 0);
 
@@ -6643,6 +6720,172 @@ mod tests {
         std::thread::sleep(Duration::from_millis(20));
         app.tick(Instant::now());
         assert_eq!(app.preview, Preview::Error("cannot read".into()));
+    }
+
+    // --- terminal ('t') ---
+
+    /// The app in `dir` with `command` as the terminal (never the defaults:
+    /// they would open real windows).
+    fn terminal_app(dir: &TempDir, command: &str) -> App {
+        let custom = terminal::Custom::parse(command, terminal::Source::Env).unwrap();
+        assert!(custom.is_some());
+        App::new(dir.path()).unwrap().with_terminal(custom)
+    }
+
+    /// Ticks until the started terminal is no longer watched.
+    fn tick_until_settled(app: &mut App) {
+        let end = Instant::now() + Duration::from_secs(10);
+        while app.terminal_launch.is_some() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+            app.tick(Instant::now());
+        }
+        assert!(app.terminal_launch.is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn t_starts_the_terminal_in_the_current_directory() {
+        let dir = fixture();
+        let mut app = terminal_app(&dir, "sh -c 'pwd -P > started'");
+        app.handle_key(KeyCode::Char('t'));
+        let message = app.status_text().unwrap().to_string();
+        assert!(message.starts_with("Opened terminal in "), "{message}");
+        assert!(app.deadline().is_some(), "watched for an early failure");
+        tick_until_settled(&mut app);
+        assert_eq!(app.status_text(), Some(message.as_str()));
+        let written = fs::read_to_string(app.cwd.join("started")).unwrap();
+        assert_eq!(Path::new(written.trim()), app.cwd);
+        assert_eq!(app.deadline(), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn t_works_with_the_preview_focused_too() {
+        let dir = fixture();
+        let mut app = terminal_app(&dir, "true");
+        app.handle_key(KeyCode::Tab);
+        app.handle_key(KeyCode::Char('t'));
+        assert!(
+            app.status_text()
+                .unwrap()
+                .starts_with("Opened terminal in ")
+        );
+        tick_until_settled(&mut app);
+    }
+
+    #[test]
+    fn a_missing_terminal_says_where_to_set_it() {
+        let dir = fixture();
+        let mut app = terminal_app(&dir, "kiekin-no-such-terminal {dir}");
+        app.handle_key(KeyCode::Char('t'));
+        assert_eq!(
+            app.status_text(),
+            Some("Terminal failed: 'kiekin-no-such-terminal' not found – check KIEKIN_TERMINAL")
+        );
+        assert!(app.terminal_launch.is_none());
+        assert_eq!(app.deadline(), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_terminal_failing_at_once_is_reported() {
+        let dir = fixture();
+        let mut app = terminal_app(&dir, "false");
+        app.handle_key(KeyCode::Char('t'));
+        tick_until_settled(&mut app);
+        assert_eq!(
+            app.status_text(),
+            Some("Terminal failed: 'false' exited with code 1 – check KIEKIN_TERMINAL")
+        );
+    }
+
+    /// `terminal_app` in the canonical root with "Alpha" and "beta" visited
+    /// and bookmarked (bookmarks file in `config`), no "~" shortening.
+    fn terminal_places_app(dir: &TempDir, config: &TempDir, command: &str) -> (App, PathBuf) {
+        let root = dir.path().canonicalize().unwrap();
+        let custom = terminal::Custom::parse(command, terminal::Source::Env).unwrap();
+        let mut app = App::new(&root)
+            .unwrap()
+            .with_bookmark_file(Some(config.path().join("bookmarks")))
+            .with_terminal(custom);
+        app.home = None;
+        bookmark_dirs(&mut app, &["Alpha", "beta"]);
+        app.status_message = None;
+        (app, root)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn t_in_the_bookmarks_starts_in_the_selected_bookmark() {
+        let (dir, config) = (fixture(), tempfile::tempdir().unwrap());
+        let (mut app, root) = terminal_places_app(&dir, &config, "sh -c 'pwd -P > started'");
+        app.handle_key(KeyCode::Char('B'));
+        app.handle_key(KeyCode::Char('j'));
+        app.handle_key(KeyCode::Char('t'));
+        let target = root.join("beta");
+        assert_eq!(
+            message(&app),
+            format!("Opened terminal in {}", shown(&target))
+        );
+        tick_until_settled(&mut app);
+        assert_eq!(
+            app.places_open(),
+            Some(Places::Bookmarks),
+            "view stays open"
+        );
+        assert_eq!(app.cwd, root, "no change of directory");
+        let written = fs::read_to_string(target.join("started")).unwrap();
+        assert_eq!(Path::new(written.trim()), target);
+        assert!(!root.join("started").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn t_in_the_history_starts_in_the_selected_place() {
+        let (dir, config) = (fixture(), tempfile::tempdir().unwrap());
+        let (mut app, root) = terminal_places_app(&dir, &config, "sh -c 'pwd -P > started'");
+        app.handle_key(KeyCode::Char('H'));
+        // The most recent other place comes first.
+        let target = root.join("beta");
+        assert_eq!(visible_names(&app)[0], shown(&target));
+        app.handle_key(KeyCode::Char('t'));
+        tick_until_settled(&mut app);
+        assert!(app.history_open(), "view stays open");
+        assert_eq!(app.cwd, root);
+        let written = fs::read_to_string(target.join("started")).unwrap();
+        assert_eq!(Path::new(written.trim()), target);
+    }
+
+    #[test]
+    fn t_on_an_unreachable_place_only_reports_it() {
+        let (dir, config) = (fixture(), tempfile::tempdir().unwrap());
+        let (mut app, root) = terminal_places_app(&dir, &config, "kiekin-no-such-terminal");
+        fs::remove_dir_all(root.join("Alpha")).unwrap();
+        app.handle_key(KeyCode::Char('B'));
+        app.handle_key(KeyCode::Char('t'));
+        assert_eq!(
+            message(&app),
+            format!("Not available: {}", shown(&root.join("Alpha")))
+        );
+        assert!(app.terminal_launch.is_none());
+        assert_eq!(app.places_open(), Some(Places::Bookmarks));
+        assert_eq!(
+            bookmarked(&app),
+            [root.join("Alpha"), root.join("beta")],
+            "nothing removed"
+        );
+    }
+
+    #[test]
+    fn t_in_an_empty_place_view_does_nothing() {
+        let dir = fixture();
+        let mut app = terminal_app(&dir, "kiekin-no-such-terminal");
+        // Only `cwd` was visited: the history view is empty.
+        app.handle_key(KeyCode::Char('H'));
+        assert!(app.history_open());
+        app.handle_key(KeyCode::Char('t'));
+        assert_eq!(app.status_text(), None);
+        assert!(app.terminal_launch.is_none());
     }
 
     #[test]

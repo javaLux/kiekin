@@ -37,12 +37,53 @@ line_numbers = true     # line numbers in the editor
 max_edit_mb = 5         # largest file the editor opens, in MB, 1 to 20
 confirm_delete = true   # ask before deleting; false deletes at once
 start_dir = "~/projects" # directory to start in; not set: the home directory
+terminal = "open -a iTerm {dir}" # terminal for 't'; not set: the default
 ```
 
 `start_dir` takes an absolute path or one starting with `~`; an empty
 string counts as not set. If the directory cannot be opened, kiekin starts
 in the home directory instead, or in the current directory as a last
 resort, and says why in the status bar.
+
+## Terminal
+
+`t` opens a new terminal window in the current directory. The terminal
+runs on its own: kiekin keeps running, and closing kiekin does not close the
+terminal. kiekin uses the first of:
+
+1. the environment variable `KIEKIN_TERMINAL`, if set and not empty
+2. `terminal` in the `[behavior]` section
+3. the default for your system:
+   - macOS: Terminal.app (`open -a Terminal {dir}`)
+   - Linux: `$TERMINAL`, then `x-terminal-emulator`, `gnome-terminal`,
+     `konsole`, `xfce4-terminal`, `kitty`, `alacritty`, `wezterm`, `foot`
+     and `xterm`, whichever is installed first (needs a graphical session)
+   - Windows: Windows Terminal (`wt.exe`), else `cmd.exe`
+
+The value is a command line. `{dir}` is replaced by the directory, also
+inside a word. The terminal always starts in the directory, so `{dir}` is
+only needed when the program is told the directory in an argument. Words
+are separated by spaces; `"…"` or `'…'` keep spaces in a word. There is no
+shell, and backslashes are kept as they are.
+
+```toml
+terminal = "open -a iTerm {dir}"                       # macOS: iTerm2
+terminal = "open -a Ghostty {dir}"                     # macOS: Ghostty
+terminal = "kitty --directory {dir}"                   # Linux
+terminal = "alacritty --working-directory {dir}"       # Linux
+terminal = "wt.exe -d {dir} pwsh"                      # Windows: PowerShell in Windows Terminal
+terminal = '"C:\Program Files\Alacritty\alacritty.exe"' # Windows: path with spaces
+```
+
+To try a command before writing it into the file:
+
+```sh
+KIEKIN_TERMINAL="open -a iTerm {dir}" kiekin
+```
+
+If no terminal can be started, the status bar says why and whether to set
+one or to check the one set. An invalid `KIEKIN_TERMINAL` is reported like a
+configuration problem and is ignored.
 
 ## Theme
 

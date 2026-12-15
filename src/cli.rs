@@ -20,6 +20,8 @@ use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use crate::terminal;
+
 /// Environment variable naming the configuration file.
 pub const CONFIG_ENV: &str = "KIEKIN_CONFIG";
 
@@ -312,6 +314,18 @@ fn write_config_help(out: &mut impl Write, default_config: Option<&Path>) -> io:
         writeln!(out, "{line}")?;
     }
     writeln!(out)?;
+    for line in wrap(
+        &format!(
+            "Environment: {} sets the terminal 't' opens (wins over \
+             [behavior] terminal), e.g. {}=\"open -a iTerm {{dir}}\".",
+            terminal::ENV,
+            terminal::ENV
+        ),
+        78,
+    ) {
+        writeln!(out, "{line}")?;
+    }
+    writeln!(out)?;
     match default_config {
         Some(path) => {
             writeln!(out, "Create a configuration file with the defaults:")?;
@@ -509,6 +523,7 @@ mod tests {
             "{help}"
         );
         assert!(help.contains("ignores 1. and 2."), "{help}");
+        assert!(help.contains("KIEKIN_TERMINAL sets the terminal"), "{help}");
         // Only the lines with the (user-dependent) path may be longer, so
         // the command stays one line to copy.
         let dir = path.parent().unwrap().to_str().unwrap();

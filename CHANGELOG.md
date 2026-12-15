@@ -5,6 +5,25 @@ All notable changes to kiekin are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-15
+
+### Added
+
+- `t` opens a new terminal window in the current directory (file list and
+  preview), or in the selected place in the bookmark and history views,
+  which stay open. It runs on its own: kiekin keeps running and may quit first.
+  Defaults: Terminal.app on macOS; `$TERMINAL` or the first installed known
+  terminal on Linux; Windows Terminal or `cmd.exe` on Windows.
+- `terminal` in the `[behavior]` section of `config.toml` and the
+  environment variable `KIEKIN_TERMINAL` (wins over the file) set the
+  terminal command; `{dir}` is replaced by the directory. If no terminal
+  starts, the status bar says why and what to set.
+- `--print-default-config` lists `terminal` as a commented-out example, and
+  `--help` mentions `KIEKIN_TERMINAL`.
+- Documentation: a new “Terminal” section in
+  [docs/configuration.md](docs/configuration.md#terminal) with examples for
+  macOS, Linux and Windows.
+
 ## [0.2.0] - 2026-12-12
 
 ### Added
@@ -44,5 +63,6 @@ First release.
 - Prebuilt binaries for macOS (universal) and Linux (static, x86_64 and
   arm64), published on GitHub Releases and crates.io.
 
+[0.3.0]: https://github.com/javaLux/kiekin/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/javaLux/kiekin/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/javaLux/kiekin/releases/tag/v0.1.0
