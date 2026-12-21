@@ -63,6 +63,13 @@ Some terminals catch keys before kiekin sees them: GNOME Terminal and Xfce
 may take **F1** (on macOS you may need **Fn+F1**), and `screen` or some
 `tmux` setups use **Ctrl+A** as their prefix.
 
+The macOS **Terminal.app** sends **Shift+↑** and **Shift+↓** as plain
+arrow keys, so selecting text line by line in the editor does not work
+there (Shift+← and Shift+→ do). To fix it, open Settings › Profiles ›
+Keyboard, click **+** and add two keys: ↑ with Shift, action “Send Text”,
+`\033[1;2A`; ↓ with Shift, `\033[1;2B`. iTerm2 and most Linux terminals
+send them without any setup.
+
 ## Good to know
 
 - **Nothing is overwritten.** Creating, renaming, copying and moving stop

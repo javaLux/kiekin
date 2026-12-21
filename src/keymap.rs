@@ -1041,7 +1041,7 @@ const EDITOR_WIDGET_HINTS: &[Help] = &[
         hint: false,
     },
     Help {
-        keys: "Shift+←/→",
+        keys: "Shift+arrows",
         description: "select text",
         hint: false,
     },
@@ -2038,7 +2038,7 @@ mod tests {
             help_text(&entries(Mode::Editor)),
             "^S save · Esc close · ^G search · ^A select all · F5 reload · \
              ^T/^L ^Home/^End top/bottom of file · Home/End start/end of line · ^U undo · ^R redo · \
-             Shift+←/→ select text · ^C copy selected text · ^X cut selected text · \
+             Shift+arrows select text · ^C copy selected text · ^X cut selected text · \
              ^Y paste yanked text · ^K delete to end of line · ^J delete to start of line · F1 help"
         );
     }
