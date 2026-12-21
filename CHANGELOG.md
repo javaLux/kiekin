@@ -5,7 +5,7 @@ All notable changes to kiekin are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.4.0] - 2026-12-21
 
 ### Added
 
@@ -20,6 +20,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `git_clean`, `git_dirty` and `git_conflict`.
 - Documentation: a new “Git status” section in
   [docs/configuration.md](docs/configuration.md#git-status).
+
+### Changed
+
+- The editor's help lists `Shift+arrows` for selecting text instead of
+  only `Shift+←/→`.
+- Documentation: “Terminal quirks” in [docs/keybindings.md](docs/keybindings.md)
+  explains how to make Shift+↑/↓ work in macOS Terminal.app.
 
 ## [0.3.0] - 2026-12-15
 
