@@ -53,6 +53,9 @@ dir_entry       = { fg = "#bd93f9", modifiers = ["bold"] }
 clipboard       = { fg = "#ff79c6", modifiers = ["italic"] }
 progress_done   = { fg = "#50fa7b" }
 progress_todo   = { fg = "#6272a4" }
+git_clean       = { fg = "#50fa7b" }
+git_dirty       = { fg = "#f1fa8c" }
+git_conflict    = { fg = "#ff5555", modifiers = ["bold"] }
 list_highlight  = { modifiers = ["reversed"] }
 preview_title   = { fg = "#50fa7b", modifiers = ["bold"] }
 preview_note    = { fg = "#6272a4", modifiers = ["italic"] }

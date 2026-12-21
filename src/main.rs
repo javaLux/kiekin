@@ -11,6 +11,8 @@ mod fileinfo;
 mod filename;
 mod fileops;
 mod filter;
+mod gitstatus;
+mod gitstatus_io;
 mod help;
 mod hexdump;
 mod history;
@@ -183,10 +185,20 @@ fn main() -> Result<ExitCode> {
         .start_dir
         .as_deref()
         .map(|dir| paths::expand_home(dir, home.as_deref()));
-    let app = App::at_start(start, home, std::env::current_dir)?
+    let mut app = App::at_start(start, home, std::env::current_dir)?
         .with_bookmark_file(bookmarks::default_file())
         .with_behavior(config.behavior)
         .with_terminal(terminal);
+    if config.behavior.git_status {
+        let settings = gitstatus_io::Settings {
+            untracked: config.behavior.git_untracked,
+            timeout: gitstatus_io::STATUS_TIMEOUT,
+        };
+        app = app.with_git(
+            gitstatus_io::Watch::with_settings(settings),
+            gitstatus_io::LISTING_WAIT,
+        );
+    }
     let (mut app, displaced) = app.with_config_warnings(&warnings);
     report.push_note(displaced);
 

@@ -5,6 +5,22 @@ All notable changes to kiekin are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Git status of the current directory on the bottom right of the file list
+  frame, in the style of the fish shell prompt: branch (or `:a1b2c3d` when
+  detached), an operation in progress (`|MERGING`, `|REBASE`, …), ahead/behind,
+  staged, changed, conflicts and untracked files, colored by state. It is read
+  in the background by running `git` after every directory change, F5, file
+  operation, paste and closing the editor.
+- `git_status`, `git_untracked` and `git_symbols` (`"unicode"` or `"ascii"`)
+  in the `[behavior]` section of `config.toml`, and the theme fields
+  `git_clean`, `git_dirty` and `git_conflict`.
+- Documentation: a new “Git status” section in
+  [docs/configuration.md](docs/configuration.md#git-status).
+
 ## [0.3.0] - 2026-12-15
 
 ### Added

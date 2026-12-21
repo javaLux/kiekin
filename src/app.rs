@@ -24,6 +24,8 @@ use crate::fileinfo::{InfoState, format_size};
 use crate::filename;
 use crate::fileops::{self, DirContents, Kind};
 use crate::filter::{FILTER_BOX_HEIGHT, Filter, filter_view};
+use crate::gitstatus::{GitInfo, Tone};
+use crate::gitstatus_io::{Done, Watch};
 use crate::help::{self, HelpPage};
 use crate::hexdump::hexdump;
 use crate::history::{History, display_path};
@@ -253,7 +255,20 @@ pub struct App {
     terminal: Option<terminal::Custom>,
     /// The terminal opened last, watched until it is clearly running.
     terminal_launch: Option<terminal::Pending>,
+    /// Git status of `cwd` for the file list frame; `None` while switched
+    /// off (`App::new`, `git_status = false`).
+    git: Option<GitView>,
     pub should_quit: bool,
+}
+
+/// Git status of `cwd`: the runs in the background and what is shown.
+#[derive(Debug)]
+struct GitView {
+    watch: Watch,
+    /// How long a new listing waits for its git status before going on
+    /// without (the old status stays meanwhile if it is the same repository).
+    wait: Duration,
+    info: Option<GitInfo>,
 }
 
 /// How long a selection change waits for preview and file info before
@@ -451,6 +466,7 @@ impl App {
             preview_wait: PREVIEW_WAIT,
             terminal: None,
             terminal_launch: None,
+            git: None,
             should_quit: false,
         };
         // The start directory is a visited place too, so the way back to
@@ -491,6 +507,57 @@ impl App {
     pub fn with_terminal(mut self, custom: Option<terminal::Custom>) -> Self {
         self.terminal = custom;
         self
+    }
+
+    /// Shows the git status of `cwd` in the file list frame, read by
+    /// `watch` whenever the list is read anew; a new listing waits up to
+    /// `wait` for it. Without this call no git status is shown.
+    pub fn with_git(mut self, watch: Watch, wait: Duration) -> Self {
+        self.git = Some(GitView {
+            watch,
+            wait,
+            info: None,
+        });
+        self.request_git();
+        self
+    }
+
+    /// Asks for the git status of `cwd`. Until it is there the old one
+    /// stays if `cwd` is still in its working tree, so moving around in a
+    /// repository does not flicker; elsewhere nothing is shown.
+    fn request_git(&mut self) {
+        let Some(git) = &mut self.git else {
+            return;
+        };
+        let same_repo = matches!(
+            &git.info,
+            Some(GitInfo::Repo(status)) if self.cwd.starts_with(&status.root)
+        );
+        if !same_repo {
+            git.info = None;
+        }
+        git.watch.request(&self.cwd);
+        if let Some(done) = git.watch.wait_for_latest(git.wait) {
+            self.apply_git(done);
+        }
+    }
+
+    /// Takes over a git status if it is the one of `cwd`.
+    fn apply_git(&mut self, done: Done) {
+        if let Some(git) = &mut self.git
+            && done.dir == self.cwd
+        {
+            git.info = done.info;
+        }
+    }
+
+    /// The git status label for the file list frame, at most `width` cells,
+    /// and its tone; `None` outside a repository, while switched off or
+    /// when it does not fit.
+    pub fn git_label(&self, width: usize) -> Option<(String, Tone)> {
+        let info = self.git.as_ref()?.info.as_ref()?;
+        let label = info.label(self.behavior.git_symbols, width)?;
+        Some((label, info.tone()))
     }
 
     /// Shows the first configuration warning in the status bar, e.g.
@@ -1406,6 +1473,7 @@ impl App {
     fn close_editor(&mut self) {
         self.screen = Screen::Viewer;
         self.refresh_preview();
+        self.request_git();
     }
 
     /// When the screen needs to be updated without input (expiring message,
@@ -1424,11 +1492,17 @@ impl App {
             .terminal_launch
             .as_ref()
             .map(|_| Instant::now() + TERMINAL_TICK);
+        let git = self
+            .git
+            .as_ref()
+            .filter(|git| git.watch.is_waiting())
+            .map(|_| Instant::now() + PREVIEW_TICK);
         editor
             .into_iter()
             .chain(paste)
             .chain(preview)
             .chain(terminal)
+            .chain(git)
             .min()
     }
 
@@ -1444,6 +1518,9 @@ impl App {
         }
         if let Some(loaded) = self.loader.poll() {
             self.apply_loaded(loaded);
+        }
+        if let Some(done) = self.git.as_mut().and_then(|git| git.watch.poll()) {
+            self.apply_git(done);
         }
         if let Some(launch) = &self.terminal_launch {
             match launch.poll(now) {
@@ -1814,11 +1891,14 @@ impl App {
 
     /// Takes over the entries of `cwd` and applies the name filter to them
     /// (the caller sets `selected`). Pipeline: `load_entries` (reading,
-    /// hidden entries) → `entries` → name filter → `view`.
+    /// hidden entries) → `entries` → name filter → `view`. A new listing
+    /// may mean a new git status (other directory, changed files), so it is
+    /// asked for too.
     fn set_listing(&mut self, listing: Listing) {
         self.entries = listing.entries;
         self.hidden = listing.hidden;
         self.view = filter_view(&self.entries, self.filter.as_ref());
+        self.request_git();
     }
 
     /// Shows or hides dotfiles in the list (and in directory previews). The
@@ -6629,6 +6709,108 @@ mod tests {
         assert_eq!(bookmarked(&app), [root.join("Alpha/beta")]);
         assert_eq!(file_paths(&file), [root.join("Alpha/beta")]);
         assert!(history(&app).contains(&root.join("Alpha/beta")));
+    }
+
+    // --- git status in the list frame ---
+
+    /// `app` with a git reader that waits for the returned gate and a
+    /// listing that does not wait for it. The reader reports every
+    /// directory as the root of a clean repository on "main".
+    fn gated_git(app: App) -> (App, crate::gitstatus_io::tests::Gate) {
+        let gate = crate::gitstatus_io::tests::Gate::default();
+        let watch = Watch::new(crate::gitstatus_io::tests::gated_read(&gate));
+        (app.with_git(watch, Duration::ZERO), gate)
+    }
+
+    /// Ticks until the git status asked for last has come in.
+    fn tick_until_git(app: &mut App) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.git.as_ref().is_some_and(|git| git.watch.is_waiting()) {
+            assert!(Instant::now() < deadline, "the git status never came in");
+            app.tick(Instant::now());
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn git_root(app: &App) -> Option<PathBuf> {
+        match app.git.as_ref()?.info.as_ref()? {
+            GitInfo::Repo(status) => Some(status.root.clone()),
+            GitInfo::GitDir => None,
+        }
+    }
+
+    #[test]
+    fn no_git_status_unless_switched_on() {
+        let dir = fixture();
+        let app = App::new(dir.path()).unwrap();
+        assert!(app.git.is_none());
+        assert_eq!(app.git_label(80), None);
+        assert_eq!(app.deadline(), None);
+    }
+
+    #[test]
+    fn git_status_comes_in_through_tick() {
+        let dir = fixture();
+        let (mut app, gate) = gated_git(App::new(dir.path()).unwrap());
+        assert_eq!(app.git_label(80), None, "not there yet");
+        assert!(app.deadline().is_some(), "polls while waiting");
+        gate.open(1);
+        tick_until_git(&mut app);
+        assert_eq!(app.git_label(80), Some((" main ".to_string(), Tone::Clean)));
+        assert_eq!(app.git_label(5), None, "too narrow");
+        assert_eq!(app.deadline(), None);
+    }
+
+    #[test]
+    fn git_status_stays_inside_the_repository_and_goes_outside() {
+        let dir = fixture();
+        let root = dir.path().canonicalize().unwrap();
+        let (mut app, gate) = gated_git(App::new(root.join("beta")).unwrap());
+        gate.open(1);
+        tick_until_git(&mut app);
+        assert_eq!(git_root(&app), Some(root.join("beta")));
+
+        // Up to the parent: outside the shown working tree, so nothing is
+        // shown until the new status is there.
+        app.handle_key(KeyCode::Backspace);
+        assert_eq!(app.cwd, root);
+        assert_eq!(git_root(&app), None);
+        gate.open(1);
+        tick_until_git(&mut app);
+        assert_eq!(git_root(&app), Some(root.clone()));
+
+        // Down into "beta": still in the working tree of `root`, so the old
+        // status stays meanwhile (no flicker).
+        select(&mut app, "beta");
+        app.handle_key(KeyCode::Enter);
+        assert_eq!(app.cwd, root.join("beta"));
+        assert_eq!(git_root(&app), Some(root.clone()));
+        gate.open(1);
+        tick_until_git(&mut app);
+        assert_eq!(git_root(&app), Some(root.join("beta")));
+    }
+
+    #[test]
+    fn refresh_and_file_changes_ask_for_the_git_status_again() {
+        let dir = fixture();
+        let (mut app, gate) = gated_git(App::new(dir.path()).unwrap());
+        gate.open(1);
+        tick_until_git(&mut app);
+        let asked = |app: &App| app.git.as_ref().unwrap().watch.is_waiting();
+        app.handle_key(KeyCode::F(5));
+        assert!(asked(&app), "F5");
+        gate.open(1);
+        tick_until_git(&mut app);
+        app.handle_key(KeyCode::Char('n'));
+        type_text(&mut app, "new.txt");
+        app.handle_key(KeyCode::Enter);
+        assert!(dir.path().join("new.txt").exists());
+        assert!(asked(&app), "new file");
+        gate.open(1);
+        tick_until_git(&mut app);
+        // Opening a place view reads no listing of `cwd`.
+        app.handle_key(KeyCode::Char('H'));
+        assert!(!asked(&app), "history view");
     }
 
     // --- preview read in the background ---

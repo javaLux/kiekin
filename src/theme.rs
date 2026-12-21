@@ -118,6 +118,14 @@ pub struct Theme {
     pub progress_done: Style,
     /// The part of the progress bar still to do. Foreground only.
     pub progress_todo: Style,
+    /// Git status on the bottom of the file list frame, by state: nothing
+    /// to commit, changes or untracked files, conflicts or an operation in
+    /// progress. Foreground only, the pane's background shows through.
+    /// Without known counts (slow repository, inside `.git`) it is drawn
+    /// as `list_note`.
+    pub git_clean: Style,
+    pub git_dirty: Style,
+    pub git_conflict: Style,
     /// Selected row of the list pane (file list and place views).
     pub list_highlight: Style,
     /// Title of the preview pane (name of the selected entry). Foreground
@@ -181,6 +189,11 @@ pub const DEFAULT: Theme = Theme {
         .add_modifier(Modifier::ITALIC),
     progress_done: Style::new().fg(Color::LightGreen),
     progress_todo: Style::new().fg(Color::Gray),
+    git_clean: Style::new().fg(Color::LightGreen),
+    git_dirty: Style::new().fg(Color::Yellow),
+    git_conflict: Style::new()
+        .fg(Color::LightRed)
+        .add_modifier(Modifier::BOLD),
     list_highlight: Style::new().add_modifier(Modifier::REVERSED),
     preview_title: Style::new().fg(Color::Yellow),
 };
@@ -254,6 +267,9 @@ fn fields_mut(theme: &mut Theme) -> Vec<(&'static str, Allowed, &mut Style)> {
         clipboard: FgOnly,
         progress_done: FgOnly,
         progress_todo: FgOnly,
+        git_clean: FgOnly,
+        git_dirty: FgOnly,
+        git_conflict: FgOnly,
         list_highlight: Reversed,
         preview_title: FgOnly,
     )

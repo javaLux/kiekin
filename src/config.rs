@@ -22,6 +22,7 @@ use std::path::{Component, Path, PathBuf};
 
 use toml::{Table, Value};
 
+use crate::gitstatus::{SYMBOLS, Symbols};
 use crate::terminal::{Custom, Source};
 use crate::{editor_io, history};
 
@@ -74,6 +75,13 @@ pub struct Behavior {
     /// Ask "Delete …? (y/N)" before deleting in the file list ('d'). Off,
     /// directories go at once with all their contents.
     pub confirm_delete: bool,
+    /// Git status of `cwd` on the bottom of the file list frame.
+    pub git_status: bool,
+    /// Count untracked files in the git status (off is faster in large
+    /// working trees).
+    pub git_untracked: bool,
+    /// Characters of the git counts.
+    pub git_symbols: Symbols,
 }
 
 impl Default for Behavior {
@@ -87,6 +95,9 @@ impl Default for Behavior {
             line_numbers: true,
             max_edit_mb: editor_io::DEFAULT_MAX_EDIT_MB,
             confirm_delete: true,
+            git_status: true,
+            git_untracked: true,
+            git_symbols: Symbols::Unicode,
         }
     }
 }
@@ -372,6 +383,9 @@ fn parse_behavior(table: Table, config: &mut Config, warnings: &mut Vec<Warning>
             "line_numbers" => as_bool(&value).map(|v| behavior.line_numbers = v),
             "max_edit_mb" => in_range(&value, &EDIT_SIZE_MB).map(|v| behavior.max_edit_mb = v),
             "confirm_delete" => as_bool(&value).map(|v| behavior.confirm_delete = v),
+            "git_status" => as_bool(&value).map(|v| behavior.git_status = v),
+            "git_untracked" => as_bool(&value).map(|v| behavior.git_untracked = v),
+            "git_symbols" => as_symbols(&value).map(|v| behavior.git_symbols = v),
             "start_dir" => as_start_dir(&value).map(|v| config.start_dir = v),
             "terminal" => as_terminal(&value).map(|v| config.terminal = v),
             _ => Err("unknown key".to_string()),
@@ -486,6 +500,13 @@ fn as_wrap(value: &Value) -> Result<Wrap, String> {
         return Err(expected("\"none\", \"word\" or \"glyph\"", value));
     };
     lookup(&WRAPS, text).ok_or_else(|| format!("unknown mode \"{text}\" (none, word, glyph)"))
+}
+
+fn as_symbols(value: &Value) -> Result<Symbols, String> {
+    let Some(text) = value.as_str() else {
+        return Err(expected("\"unicode\" or \"ascii\"", value));
+    };
+    lookup(&SYMBOLS, text).ok_or_else(|| format!("unknown symbols \"{text}\" (unicode, ascii)"))
 }
 
 /// `start_dir`: an absolute path or one whose first component is `~`; the
@@ -674,6 +695,21 @@ pub fn default_toml(behavior: &Behavior, theme: &[(&str, Allowed, StyleSpec)]) -
     );
     out.push_str(&format!("confirm_delete = {}\n", behavior.confirm_delete));
     out.push_str(
+        "# Git status of the current directory on the bottom of the file list\n\
+         # (branch, ahead/behind, staged, changed, conflicts, untracked).\n",
+    );
+    out.push_str(&format!("git_status = {}\n", behavior.git_status));
+    out.push_str("# Count untracked files; false is faster in very large repositories.\n");
+    out.push_str(&format!("git_untracked = {}\n", behavior.git_untracked));
+    out.push_str(
+        "# Symbols of the git status: \"unicode\" (↑ ↓ ● ✚ ✖ …) or \"ascii\"\n\
+         # (^ v + * ! ?) for fonts without those characters.\n",
+    );
+    out.push_str(&format!(
+        "git_symbols = \"{}\"\n",
+        name_of(&SYMBOLS, behavior.git_symbols)
+    ));
+    out.push_str(
         "# Directory to start in: an absolute path or one starting with \"~\".\n\
          # Not set: the home directory. If it cannot be opened, kiekin starts in\n\
          # the home directory, then in the current directory.\n\
@@ -799,6 +835,36 @@ mod tests {
     }
 
     #[test]
+    fn git_options_are_read_and_bad_values_keep_the_default() {
+        let behavior = Behavior::default();
+        assert!(behavior.git_status && behavior.git_untracked);
+        assert_eq!(behavior.git_symbols, Symbols::Unicode);
+        for (text, expected) in [
+            ("\"ascii\"", Symbols::Ascii),
+            ("\"unicode\"", Symbols::Unicode),
+        ] {
+            let config = parse_ok(&format!("[behavior]\ngit_symbols = {text}\n"));
+            assert_eq!(config.behavior.git_symbols, expected, "{text}");
+        }
+        for (text, reason) in [
+            ("\"nerd\"", "unknown symbols \"nerd\" (unicode, ascii)"),
+            ("1", "expected \"unicode\" or \"ascii\", got "),
+        ] {
+            let (config, found) = parse(&format!("[behavior]\ngit_symbols = {text}\n"), FIELDS);
+            assert_eq!(config.behavior.git_symbols, Symbols::Unicode, "{text}");
+            assert_eq!(found.len(), 1, "{text}");
+            let message = found[0].to_string();
+            assert!(
+                message.starts_with(&format!("[behavior] git_symbols: {reason}")),
+                "{message}"
+            );
+        }
+        let (config, found) = parse("[behavior]\ngit_status = \"no\"\n", FIELDS);
+        assert!(config.behavior.git_status, "default stays");
+        assert_eq!(found.len(), 1);
+    }
+
+    #[test]
     fn a_single_field_changes_only_that_field() {
         let config = parse_ok("[behavior]\nshow_hidden = true\n");
         assert_eq!(
@@ -825,7 +891,8 @@ mod tests {
     fn all_behavior_options_are_read() {
         let config = parse_ok(
             "[behavior]\nshow_hidden = true\nhistory_size = 7\ntab_width = 2\n\
-             wrap = \"Word\"\nline_numbers = false\nmax_edit_mb = 12\nconfirm_delete = false\n",
+             wrap = \"Word\"\nline_numbers = false\nmax_edit_mb = 12\nconfirm_delete = false\n\
+             git_status = false\ngit_untracked = false\ngit_symbols = \"ascii\"\n",
         );
         assert_eq!(
             config.behavior,
@@ -837,6 +904,9 @@ mod tests {
                 line_numbers: false,
                 max_edit_mb: 12,
                 confirm_delete: false,
+                git_status: false,
+                git_untracked: false,
+                git_symbols: Symbols::Ascii,
             }
         );
     }
@@ -1075,6 +1145,9 @@ mod tests {
             line_numbers: false,
             max_edit_mb: 20,
             confirm_delete: false,
+            git_status: false,
+            git_untracked: false,
+            git_symbols: Symbols::Ascii,
         };
         let theme = [
             (

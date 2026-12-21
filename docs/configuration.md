@@ -36,6 +36,9 @@ wrap = "none"           # soft wrapping in the editor: "none", "word" or "glyph"
 line_numbers = true     # line numbers in the editor
 max_edit_mb = 5         # largest file the editor opens, in MB, 1 to 20
 confirm_delete = true   # ask before deleting; false deletes at once
+git_status = true       # git status on the bottom of the file list
+git_untracked = true    # count untracked files; false is faster in huge repositories
+git_symbols = "unicode" # symbols of the git status: "unicode" or "ascii"
 start_dir = "~/projects" # directory to start in; not set: the home directory
 terminal = "open -a iTerm {dir}" # terminal for 't'; not set: the default
 ```
@@ -44,6 +47,41 @@ terminal = "open -a iTerm {dir}" # terminal for 't'; not set: the default
 string counts as not set. If the directory cannot be opened, kiekin starts
 in the home directory instead, or in the current directory as a last
 resort, and says why in the status bar.
+
+## Git status
+
+Inside a git repository the bottom right of the file list frame shows the
+state of the current directory's repository, like the fish shell prompt:
+
+```text
+main|MERGING ↑1 ↓2 ●3 ✚4 ✖5 …6
+```
+
+| Part | `unicode` | `ascii` | Meaning |
+|---|---|---|---|
+| `main` | | | branch; `:a1b2c3d` for a detached HEAD |
+| `\|MERGING` | | | operation in progress (also `REBASE`, `AM`, `CHERRY-PICKING`, `REVERTING`, `BISECTING`) |
+| | `↑` | `^` | commits ahead of the upstream branch |
+| | `↓` | `v` | commits behind the upstream branch |
+| | `●` | `+` | staged paths |
+| | `✚` | `*` | changed paths, not staged |
+| | `✖` | `!` | paths with conflicts |
+| | `…` | `?` | untracked paths |
+
+Counts are shown only when they are not 0, so a clean repository shows just
+the branch. The color says it at a glance: green (`git_clean`) for nothing to
+commit, yellow (`git_dirty`) for changes, red (`git_conflict`) for conflicts
+or an operation in progress. When space is short, the counts go first, then
+the branch is shortened in the middle.
+
+kiekin runs your `git` (no git library): after every change of directory,
+F5, file operation, paste and closing the editor; never on its own in the
+background. If `git status` takes longer than 2 seconds, only the branch is
+shown, followed by `(?)`. Without git, outside a repository or if git
+fails, nothing is shown. Inside a `.git` directory it says `(git dir)`.
+`git_untracked = false` skips untracked files, which is much faster in very
+large working trees. The symbols are plain Unicode (no Nerd Font needed);
+`git_symbols = "ascii"` is for fonts without them.
 
 ## Terminal
 

@@ -29,10 +29,11 @@ written in Rust, with no runtime dependencies.
 - **Copy and move** via a clipboard across directories; pasting runs in the background, cancellable.
 - **Terminal here**: `t` opens a new terminal window in the current directory,
   or in the selected bookmark or history entry.
+- **Git status** of the current directory on the file list frame, like the
+  fish shell prompt: branch, ahead/behind, staged, changed, conflicts, untracked.
 - **Safe by design**: nothing is ever overwritten, symlinks are never followed.
 - **Context help** on F1, generated from the actual key bindings.
 - **Configurable** behavior and colors through an optional TOML file.
-- **Prebuilt binaries** for macOS (universal) and Linux (static, x86_64 and arm64).
 
 ## Installation
 

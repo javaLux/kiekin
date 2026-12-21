@@ -16,6 +16,7 @@ use crate::app::{
 };
 use crate::editor::{Confirm, Editor};
 use crate::filter::{FILTER_BOX_HEIGHT, Filter, count_label};
+use crate::gitstatus::Tone;
 use crate::help::{HelpPage, header_style, key_column_width, row_style};
 use crate::keymap::{self, Mode};
 use crate::prompt::{NameInput, Prompt};
@@ -464,11 +465,24 @@ fn render_list(frame: &mut Frame, app: &App, states: &mut ListStates, area: Rect
     };
 
     let mut block = pane_block(app, Focus::List).title(title);
-    // The hidden marker belongs to `cwd`, not to the visited places.
-    if places.is_none()
-        && let Some(label) = hidden_label(app.show_hidden, app.hidden)
-    {
-        block = block.title_bottom(Line::styled(label, theme.list_note).left_aligned());
+    // The hidden marker and the git status belong to `cwd`, not to the
+    // visited places. The marker comes first, git gets the rest.
+    if places.is_none() {
+        let hidden = hidden_label(app.show_hidden, app.hidden);
+        let hidden_width = hidden.as_ref().map_or(0, |label| label.width() + 1);
+        let git_width = usize::from(area.width.saturating_sub(2)).saturating_sub(hidden_width);
+        if let Some(label) = hidden {
+            block = block.title_bottom(Line::styled(label, theme.list_note).left_aligned());
+        }
+        if let Some((label, tone)) = app.git_label(git_width) {
+            let style = match tone {
+                Tone::Clean => theme.git_clean,
+                Tone::Dirty => theme.git_dirty,
+                Tone::Conflict => theme.git_conflict,
+                Tone::Unknown => theme.list_note,
+            };
+            block = block.title_bottom(Line::styled(label, style).right_aligned());
+        }
     }
 
     let list = List::new(items)
@@ -1237,6 +1251,77 @@ mod tests {
         app.handle_key(KeyCode::Char('.'));
         let rows = draw(&app, 80, 10);
         assert!(rows[9].starts_with(" Hiding hidden files (3)"), "{rows:#?}");
+    }
+
+    // --- git status ---
+
+    /// `app` with a git reader that reports every directory as a
+    /// repository on `branch` with two changed files, at once.
+    fn git_app(app: App, branch: &'static str) -> App {
+        use crate::gitstatus::{Counts, GitInfo, GitStatus, Head};
+        let read = std::sync::Arc::new(move |dir: &std::path::Path| {
+            Some(GitInfo::Repo(GitStatus {
+                root: dir.to_path_buf(),
+                head: Head::Branch(branch.to_string()),
+                operation: None,
+                counts: Some(Counts {
+                    changed: 2,
+                    ..Counts::default()
+                }),
+            }))
+        });
+        let watch = crate::gitstatus_io::Watch::new(read);
+        app.with_git(watch, std::time::Duration::from_secs(10))
+    }
+
+    /// The bottom row of the list frame, up to its corner.
+    fn list_bottom(rows: &[String]) -> String {
+        let row = &rows[8];
+        let end = row.find('┘').expect("list frame corner");
+        row[..end + '┘'.len_utf8()].to_string()
+    }
+
+    #[test]
+    fn list_frame_shows_the_git_status_right_of_the_hidden_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in [".a", "x.txt"] {
+            fs::write(dir.path().join(name), name).unwrap();
+        }
+        let mut app = git_app(App::new(dir.path()).unwrap(), "main");
+        let bottom = list_bottom(&draw(&app, 80, 10));
+        assert!(bottom.starts_with("└ 1 hidden "), "{bottom}");
+        assert!(bottom.ends_with(" main ✚2 ┘"), "{bottom}");
+        assert_eq!(fg_of_terminal(&app, "main"), THEME.git_dirty.fg.unwrap());
+
+        // Not in the place views: it belongs to `cwd`.
+        app.handle_key(KeyCode::Char('H'));
+        assert!(!list_bottom(&draw(&app, 80, 10)).contains("main"));
+    }
+
+    #[test]
+    fn a_long_branch_gives_way_to_the_hidden_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(".a"), "a").unwrap();
+        let branch = "feature/a-very-long-branch-name-for-testing";
+        let app = git_app(App::new(dir.path()).unwrap(), branch);
+        let bottom = list_bottom(&draw(&app, 60, 10));
+        assert!(bottom.starts_with("└ 1 hidden "), "{bottom}");
+        assert!(bottom.contains('…'), "shortened: {bottom}");
+        assert!(!bottom.contains('✚'), "counts dropped first: {bottom}");
+        // List frame of 20 cells: "└ 1 hidden ─ fea…ng ┘".
+        assert!(
+            bottom.ends_with(" fea…ng ┘"),
+            "start and end stay: {bottom}"
+        );
+    }
+
+    /// Foreground color of the first cell of `needle` in the list frame's
+    /// bottom row (80×10).
+    fn fg_of_terminal(app: &App, needle: &str) -> Color {
+        let mut terminal = Terminal::new(TestBackend::new(80, 10)).unwrap();
+        let mut state = ListStates::default();
+        terminal.draw(|f| render(f, app, &mut state)).unwrap();
+        fg_of(&terminal, 8, needle)[0]
     }
 
     #[test]
