@@ -22,6 +22,7 @@ mod paths;
 mod prompt;
 mod search;
 mod statusbar;
+mod sysclip;
 mod terminal;
 mod theme;
 mod transfer;
@@ -188,7 +189,8 @@ fn main() -> Result<ExitCode> {
     let mut app = App::at_start(start, home, std::env::current_dir)?
         .with_bookmark_file(bookmarks::default_file())
         .with_behavior(config.behavior)
-        .with_terminal(terminal);
+        .with_terminal(terminal)
+        .with_system_clipboard(config.clipboard_command.clone());
     if config.behavior.git_status {
         let settings = gitstatus_io::Settings {
             untracked: config.behavior.git_untracked,
@@ -216,6 +218,13 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App) -> Result<()> {
     let mut list_states = ListStates::default();
     while !app.should_quit {
         app.set_viewport_height(terminal.size()?.height);
+        // Copied text for the system clipboard (OSC 52): straight to the
+        // terminal, between frames, so it never lands inside a drawn line.
+        if let Some(sequence) = app.take_terminal_output() {
+            let out = terminal.backend_mut();
+            out.write_all(sequence.as_bytes())?;
+            out.flush()?;
+        }
         terminal.draw(|frame| ui::render(frame, app, &mut list_states))?;
         // Block on input unless a message has to disappear at some point.
         let event = match app.deadline() {

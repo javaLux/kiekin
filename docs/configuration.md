@@ -41,6 +41,8 @@ git_untracked = true    # count untracked files; false is faster in huge reposit
 git_symbols = "unicode" # symbols of the git status: "unicode" or "ascii"
 start_dir = "~/projects" # directory to start in; not set: the home directory
 terminal = "open -a iTerm {dir}" # terminal for 't'; not set: the default
+clipboard = "auto"      # editor ^C/^X to the system clipboard: "auto", "osc52" or "off"
+clipboard_command = "wl-copy" # clipboard program for "auto"; not set: the default
 ```
 
 `start_dir` takes an absolute path or one starting with `~`; an empty
@@ -122,6 +124,36 @@ KIEKIN_TERMINAL="open -a iTerm {dir}" kiekin
 If no terminal can be started, the status bar says why and whether to set
 one or to check the one set. An invalid `KIEKIN_TERMINAL` is reported like a
 configuration problem and is ignored.
+
+## Clipboard
+
+Text copied or cut in the editor with `Ctrl+C` / `Ctrl+X` stays in kiekin
+until it quits, so `Ctrl+Y` pastes it into another file as well. It also
+goes to the system clipboard, so other programs can paste it. `clipboard`
+in the `[behavior]` section decides how:
+
+- `"auto"` (default): a clipboard program gets the text on stdin:
+  `clipboard_command` if set, else `pbcopy` (macOS), `wl-copy` (Wayland), or
+  `xclip` / `xsel` (X11). If none is installed, on Windows and over SSH
+  (`SSH_CONNECTION` or `SSH_TTY` set), kiekin sends the text to the
+  terminal as an OSC 52 sequence instead. The terminal then sets the
+  clipboard of the computer you are sitting at.
+- `"osc52"`: always OSC 52. It works in iTerm2, kitty, WezTerm, Alacritty,
+  foot, Ghostty and Windows Terminal, but not in macOS Terminal.app. Inside
+  tmux it needs `set -g set-clipboard on`. Texts above 1 MiB are refused.
+- `"off"`: the system clipboard is left alone.
+
+```toml
+clipboard_command = "wl-copy"                   # Wayland
+clipboard_command = "xclip -selection clipboard" # X11
+```
+
+Only `Ctrl+C` and `Ctrl+X` reach the system clipboard. Deleting with
+`Ctrl+K`, `Ctrl+J` or by word only fills kiekin's own buffer for `Ctrl+Y`.
+The text goes to the program on stdin, never as an argument, and no shell
+is involved. Keep in mind that other programs and clipboard managers can
+read the system clipboard; use `"off"` for sensitive files. If the program
+fails, the editor says why.
 
 ## Theme
 

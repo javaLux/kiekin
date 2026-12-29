@@ -96,6 +96,10 @@ pub struct Editor {
     search_mode: SearchMode,
     /// Applied to every new text area (open and reload).
     settings: EditorSettings,
+    /// Text of the last ^C/^X, until the app takes it for the system
+    /// clipboard (`take_copied`). Other yanks (^K, deleted words) stay out:
+    /// they would overwrite the clipboard behind the user's back.
+    copied: Option<String>,
 }
 
 impl Editor {
@@ -123,8 +127,32 @@ impl Editor {
             search: None,
             last_query: String::new(),
             search_mode: SearchMode::default(),
+            copied: None,
         };
         Ok(editor.with_settings(settings))
+    }
+
+    /// The text of the last ^C/^X, once: for the system clipboard.
+    pub fn take_copied(&mut self) -> Option<String> {
+        self.copied.take()
+    }
+
+    /// Copies (`cut` false) or cuts the selection into the yank buffer
+    /// and keeps it for `take_copied`. Without a selection nothing happens,
+    /// like the widget's own keys.
+    fn copy_selection(&mut self, cut: bool) {
+        if !self.textarea.is_selecting() {
+            return;
+        }
+        if cut {
+            self.textarea.cut();
+        } else {
+            self.textarea.copy();
+        }
+        let text = self.textarea.yank_text();
+        if !text.is_empty() {
+            self.copied = Some(text);
+        }
     }
 
     /// Uses `settings` for the text area, now and after every reload.
@@ -261,6 +289,14 @@ impl Editor {
                 select_all(&mut self.textarea);
                 Outcome::Stay
             }
+            Some(Action::CopySelection) => {
+                self.copy_selection(false);
+                Outcome::Stay
+            }
+            Some(Action::CutSelection) => {
+                self.copy_selection(true);
+                Outcome::Stay
+            }
             Some(Action::ScrollTop) => {
                 jump_to_line_start(&mut self.textarea, CursorMove::Top);
                 Outcome::Stay
@@ -310,8 +346,11 @@ impl Editor {
         match editor_io::load_limited(&self.path, self.settings.max_edit_mb) {
             Ok(doc) => {
                 let (row, col) = (self.textarea.cursor().0, self.textarea.cursor().1);
+                let yank = self.textarea.yank_text();
                 // A fresh text area: the undo history refers to the old text.
+                // Copied text is not part of the file, so it stays.
                 self.textarea = new_textarea(doc.lines);
+                self.textarea.set_yank_text(yank);
                 apply_settings(&mut self.textarea, self.settings);
                 place_cursor(&mut self.textarea, row, col);
                 self.line_ending = doc.line_ending;
@@ -339,6 +378,11 @@ impl Editor {
         }
         // An empty pattern only clears the search and cannot fail.
         let _ = self.textarea.set_search_pattern("");
+    }
+
+    /// Shows an error that happened outside the editor (system clipboard).
+    pub fn show_error(&mut self, text: &str) {
+        self.show(text, MessageKind::Error);
     }
 
     fn show(&mut self, text: &str, kind: MessageKind) {
@@ -1321,6 +1365,42 @@ mod tests {
         editor.handle_key(ctrl('a'));
         editor.handle_key(ctrl('y'));
         assert_eq!(editor.textarea.lines(), ["one", "two"]);
+    }
+
+    #[test]
+    fn only_copy_and_cut_hand_text_to_the_system_clipboard() {
+        let (_dir, _path, mut editor) = open("one\ntwo");
+        // Nothing selected: nothing copied.
+        editor.handle_key(ctrl('c'));
+        editor.handle_key(ctrl('x'));
+        assert_eq!(editor.take_copied(), None);
+        assert_eq!(editor.textarea.lines(), ["one", "two"]);
+
+        editor.handle_key(ctrl('a'));
+        editor.handle_key(ctrl('c'));
+        assert_eq!(editor.take_copied().as_deref(), Some("one\ntwo"));
+        assert_eq!(editor.take_copied(), None, "taken once");
+
+        // Selecting "two" from the end of the file and cutting it.
+        editor.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::SHIFT));
+        editor.handle_key(ctrl('x'));
+        assert_eq!(editor.take_copied().as_deref(), Some("\ntwo"));
+        assert_eq!(editor.textarea.lines(), ["one"]);
+
+        // ^K yanks for ^Y but leaves the system clipboard alone.
+        editor.handle_key(key(KeyCode::Home));
+        editor.handle_key(ctrl('k'));
+        assert_eq!(editor.textarea.yank_text(), "one");
+        assert_eq!(editor.take_copied(), None);
+    }
+
+    #[test]
+    fn reload_keeps_the_copied_text() {
+        let (_dir, _path, mut editor) = open("one\ntwo");
+        editor.handle_key(ctrl('a'));
+        editor.handle_key(ctrl('c'));
+        assert!(editor.reload());
+        assert_eq!(editor.textarea.yank_text(), "one\ntwo");
     }
 
     #[test]

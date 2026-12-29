@@ -5,6 +5,24 @@ All notable changes to kiekin are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.1] - 2026-12-29
+
+### Added
+
+- Text copied or cut in the editor (`Ctrl+C` / `Ctrl+X`) also goes to the
+  system clipboard: through `pbcopy`, `wl-copy`, `xclip` or `xsel`, else
+  (and over SSH, and on Windows) through the terminal as OSC 52. No new
+  dependencies.
+- `clipboard` (`"auto"`, `"osc52"` or `"off"`) and `clipboard_command` in
+  the `[behavior]` section of `config.toml`.
+- Documentation: a new “Clipboard” section in
+  [docs/configuration.md](docs/configuration.md#clipboard).
+
+### Fixed
+
+- Copied text is no longer lost when the editor closes or reloads (F5):
+  `Ctrl+Y` pastes it into the next file opened in the session.
+
 ## [0.4.0] - 2026-12-21
 
 ### Added

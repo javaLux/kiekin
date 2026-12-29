@@ -23,6 +23,7 @@ use std::path::{Component, Path, PathBuf};
 use toml::{Table, Value};
 
 use crate::gitstatus::{SYMBOLS, Symbols};
+use crate::sysclip::{self, MODES as CLIPBOARD_MODES};
 use crate::terminal::{Custom, Source};
 use crate::{editor_io, history};
 
@@ -82,6 +83,8 @@ pub struct Behavior {
     pub git_untracked: bool,
     /// Characters of the git counts.
     pub git_symbols: Symbols,
+    /// How text copied in the editor (^C/^X) reaches the system clipboard.
+    pub clipboard: sysclip::Mode,
 }
 
 impl Default for Behavior {
@@ -98,6 +101,7 @@ impl Default for Behavior {
             git_status: true,
             git_untracked: true,
             git_symbols: Symbols::Unicode,
+            clipboard: sysclip::Mode::Auto,
         }
     }
 }
@@ -287,6 +291,10 @@ pub struct Config {
     /// `[behavior] terminal`: the command 't' runs to open a terminal.
     /// `None` uses the platform's defaults; `KIEKIN_TERMINAL` overrides it.
     pub terminal: Option<Custom>,
+    /// `[behavior] clipboard_command`: the program that gets text copied in
+    /// the editor on stdin, split into words. `None` uses the platform's
+    /// defaults.
+    pub clipboard_command: Option<Vec<String>>,
     /// Overridden theme fields by name; fields not listed keep the default.
     pub theme: BTreeMap<&'static str, StyleSpec>,
 }
@@ -388,6 +396,10 @@ fn parse_behavior(table: Table, config: &mut Config, warnings: &mut Vec<Warning>
             "git_symbols" => as_symbols(&value).map(|v| behavior.git_symbols = v),
             "start_dir" => as_start_dir(&value).map(|v| config.start_dir = v),
             "terminal" => as_terminal(&value).map(|v| config.terminal = v),
+            "clipboard" => as_clipboard(&value).map(|v| behavior.clipboard = v),
+            "clipboard_command" => {
+                as_clipboard_command(&value).map(|v| config.clipboard_command = v)
+            }
             _ => Err("unknown key".to_string()),
         };
         if let Err(reason) = result {
@@ -537,6 +549,23 @@ fn as_terminal(value: &Value) -> Result<Option<Custom>, String> {
         return Err(expected("a command", value));
     };
     Custom::parse(text, Source::Config)
+}
+
+fn as_clipboard(value: &Value) -> Result<sysclip::Mode, String> {
+    let Some(text) = value.as_str() else {
+        return Err(expected("\"auto\", \"osc52\" or \"off\"", value));
+    };
+    lookup(&CLIPBOARD_MODES, text)
+        .ok_or_else(|| format!("unknown mode \"{text}\" (auto, osc52, off)"))
+}
+
+/// `clipboard_command`: a command line like `terminal` (no `{dir}`); the
+/// empty string means "not set".
+fn as_clipboard_command(value: &Value) -> Result<Option<Vec<String>>, String> {
+    let Some(text) = value.as_str() else {
+        return Err(expected("a command", value));
+    };
+    Ok(Custom::parse(text, Source::Config)?.map(|custom| custom.words))
 }
 
 fn as_color(value: &Value) -> Result<ColorSetting, String> {
@@ -720,7 +749,22 @@ pub fn default_toml(behavior: &Behavior, theme: &[(&str, Allowed, StyleSpec)]) -
          # is replaced by the directory. \"...\" or '...' group words, no shell.\n\
          # Not set: Terminal.app (macOS), $TERMINAL or a known terminal (Linux),\n\
          # Windows Terminal or cmd.exe (Windows). KIEKIN_TERMINAL overrides it.\n\
-         # terminal = \"open -a iTerm {dir}\"\n\n",
+         # terminal = \"open -a iTerm {dir}\"\n",
+    );
+    out.push_str(
+        "# Text copied or cut in the editor (^C/^X) also goes to the system\n\
+         # clipboard: \"auto\" (a clipboard program, else the terminal via OSC 52;\n\
+         # over SSH always OSC 52), \"osc52\" (only the terminal) or \"off\" (the\n\
+         # text stays in kiekin for ^Y).\n",
+    );
+    out.push_str(&format!(
+        "clipboard = \"{}\"\n",
+        name_of(&CLIPBOARD_MODES, behavior.clipboard)
+    ));
+    out.push_str(
+        "# Program that gets the copied text on stdin, for \"auto\". Not set:\n\
+         # pbcopy (macOS), wl-copy, xclip or xsel (Linux), OSC 52 (Windows).\n\
+         # clipboard_command = \"wl-copy\"\n\n",
     );
 
     out.push_str(&format!("[{THEME}]\n"));
@@ -892,7 +936,8 @@ mod tests {
         let config = parse_ok(
             "[behavior]\nshow_hidden = true\nhistory_size = 7\ntab_width = 2\n\
              wrap = \"Word\"\nline_numbers = false\nmax_edit_mb = 12\nconfirm_delete = false\n\
-             git_status = false\ngit_untracked = false\ngit_symbols = \"ascii\"\n",
+             git_status = false\ngit_untracked = false\ngit_symbols = \"ascii\"\n\
+             clipboard = \"OSC52\"\n",
         );
         assert_eq!(
             config.behavior,
@@ -907,8 +952,70 @@ mod tests {
                 git_status: false,
                 git_untracked: false,
                 git_symbols: Symbols::Ascii,
+                clipboard: sysclip::Mode::Osc52,
             }
         );
+    }
+
+    #[test]
+    fn clipboard_modes_are_read_and_invalid_ones_reported() {
+        assert_eq!(Behavior::default().clipboard, sysclip::Mode::Auto);
+        for (text, expected) in [
+            ("\"auto\"", sysclip::Mode::Auto),
+            ("\"osc52\"", sysclip::Mode::Osc52),
+            ("\"Off\"", sysclip::Mode::Off),
+        ] {
+            let config = parse_ok(&format!("[behavior]\nclipboard = {text}\n"));
+            assert_eq!(config.behavior.clipboard, expected, "{text}");
+        }
+        for (text, reason) in [
+            ("\"system\"", "unknown mode \"system\" (auto, osc52, off)"),
+            (
+                "true",
+                "expected \"auto\", \"osc52\" or \"off\", got boolean",
+            ),
+        ] {
+            let (config, found) = parse(&format!("[behavior]\nclipboard = {text}\n"), FIELDS);
+            assert_eq!(config.behavior.clipboard, sysclip::Mode::Auto, "{text}");
+            let found: Vec<String> = found.iter().map(Warning::to_string).collect();
+            assert_eq!(found, [format!("[behavior] clipboard: {reason}")], "{text}");
+        }
+    }
+
+    #[test]
+    fn clipboard_command_is_a_command_line() {
+        let command = |text: &str| {
+            parse_ok(&format!("[behavior]\nclipboard_command = {text}\n")).clipboard_command
+        };
+        assert_eq!(
+            command(r#"'xclip -selection "clipboard"'"#),
+            Some(vec![
+                "xclip".to_string(),
+                "-selection".to_string(),
+                "clipboard".to_string()
+            ])
+        );
+        assert_eq!(command("\"\""), None, "empty means not set");
+        assert_eq!(parse_ok("").clipboard_command, None);
+        let (config, found) = parse("[behavior]\nclipboard_command = 'x \"y'\n", FIELDS);
+        assert_eq!(config.clipboard_command, None);
+        let found: Vec<String> = found.iter().map(Warning::to_string).collect();
+        assert_eq!(
+            found,
+            ["[behavior] clipboard_command: unclosed quote \"".to_string()]
+        );
+    }
+
+    #[test]
+    fn default_toml_shows_clipboard_command_commented_out() {
+        let text = default_toml(&Behavior::default(), &[]);
+        assert!(text.contains("\nclipboard = \"auto\"\n"), "{text}");
+        assert!(
+            text.contains("\n# clipboard_command = \"wl-copy\"\n"),
+            "{text}"
+        );
+        let config = parse_ok(&text.replace("# clipboard_command =", "clipboard_command ="));
+        assert_eq!(config.clipboard_command, Some(vec!["wl-copy".to_string()]));
     }
 
     #[test]
@@ -1148,6 +1255,7 @@ mod tests {
             git_status: false,
             git_untracked: false,
             git_symbols: Symbols::Ascii,
+            clipboard: sysclip::Mode::Off,
         };
         let theme = [
             (

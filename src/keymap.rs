@@ -115,6 +115,10 @@ pub enum Action {
     /// Selects the whole editor text (Ctrl+A, instead of the widget's
     /// "start of line").
     SelectAll,
+    /// Copies the editor selection (^C), also to the system clipboard.
+    CopySelection,
+    /// Cuts the editor selection (^X), also to the system clipboard.
+    CutSelection,
     /// Reloads the file in the editor (asks first if there are changes).
     Reload,
     /// Confirms "Reload from disk?" and discards the changes.
@@ -831,6 +835,26 @@ const EDITOR: &[Binding] = &[
         }),
     },
     Binding {
+        action: Action::CopySelection,
+        // Instead of the widget's ^C, so the text also reaches the system
+        // clipboard (the editor calls the widget's copy itself).
+        keys: &[Key::ctrl('c')],
+        help: Some(Help {
+            keys: "^C",
+            description: "copy selected text to clipboard",
+            hint: false,
+        }),
+    },
+    Binding {
+        action: Action::CutSelection,
+        keys: &[Key::ctrl('x')],
+        help: Some(Help {
+            keys: "^X",
+            description: "cut selected text to clipboard",
+            hint: false,
+        }),
+    },
+    Binding {
         action: Action::Reload,
         keys: &[Key::plain(KeyCode::F(5))],
         help: Some(Help {
@@ -1046,18 +1070,8 @@ const EDITOR_WIDGET_HINTS: &[Help] = &[
         hint: false,
     },
     Help {
-        keys: "^C",
-        description: "copy selected text",
-        hint: false,
-    },
-    Help {
-        keys: "^X",
-        description: "cut selected text",
-        hint: false,
-    },
-    Help {
         keys: "^Y",
-        description: "paste yanked text",
+        description: "paste copied text (also in another file)",
         hint: false,
     },
     Help {
@@ -1805,11 +1819,20 @@ mod tests {
 
     #[test]
     fn widget_hints_are_not_bound() {
-        // Home/End, undo/redo, the yank keys, line deletion and selection
-        // must reach the widget, so the editor keymap leaves them alone.
+        // Home/End, undo/redo, paste, line deletion and selection must
+        // reach the widget, so the editor keymap leaves them alone. ^C/^X
+        // are bound: the editor copies to the system clipboard too.
         assert_eq!(action_for(Mode::Editor, &plain(KeyCode::Home)), None);
         assert_eq!(action_for(Mode::Editor, &plain(KeyCode::End)), None);
-        for c in ['u', 'r', 'c', 'x', 'y', 'k', 'j'] {
+        assert_eq!(
+            action_for(Mode::Editor, &ctrl('c')),
+            Some(Action::CopySelection)
+        );
+        assert_eq!(
+            action_for(Mode::Editor, &ctrl('x')),
+            Some(Action::CutSelection)
+        );
+        for c in ['u', 'r', 'y', 'k', 'j'] {
             assert_eq!(action_for(Mode::Editor, &ctrl(c)), None, "^{c}");
         }
         for code in [KeyCode::Left, KeyCode::Right] {
@@ -2036,10 +2059,11 @@ mod tests {
         );
         assert_eq!(
             help_text(&entries(Mode::Editor)),
-            "^S save · Esc close · ^G search · ^A select all · F5 reload · \
+            "^S save · Esc close · ^G search · ^A select all · \
+             ^C copy selected text to clipboard · ^X cut selected text to clipboard · F5 reload · \
              ^T/^L ^Home/^End top/bottom of file · Home/End start/end of line · ^U undo · ^R redo · \
-             Shift+arrows select text · ^C copy selected text · ^X cut selected text · \
-             ^Y paste yanked text · ^K delete to end of line · ^J delete to start of line · F1 help"
+             Shift+arrows select text · ^Y paste copied text (also in another file) · \
+             ^K delete to end of line · ^J delete to start of line · F1 help"
         );
     }
 

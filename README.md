@@ -22,7 +22,7 @@ written in Rust, with no runtime dependencies.
 - **Two panes**: directory list and preview; Tab switches the focus.
 - **Preview** of text, directories and binaries (hexdump like `hexdump -C`, colored by byte class).
 - **Background loading**: slow network shares never block the list.
-- **Built-in editor** for UTF-8 text: line numbers, atomic saving (keeps LF/CRLF), search, soft wrapping.
+- **Built-in editor** for UTF-8 text: line numbers, atomic saving (keeps LF/CRLF), search, soft wrapping, copy to the system clipboard.
 - **Filter** the list by name, by text or by regular expression.
 - **History** of the session's directories and **bookmarks** that persist across sessions.
 - **File management**: create (several at once, separated by `;`), rename, delete with confirmation.

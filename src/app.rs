@@ -34,6 +34,7 @@ use crate::loader::{Loaded, Loader};
 use crate::prompt::{DeleteQuestion, NameInput, Prompt, Purpose};
 use crate::search::SearchMode;
 use crate::statusbar::MessageKind;
+use crate::sysclip::{self, Delivery};
 use crate::terminal::{self, Platform, Poll};
 use crate::theme;
 use crate::transfer::{Event, Job, Progress, Transfer};
@@ -255,10 +256,30 @@ pub struct App {
     terminal: Option<terminal::Custom>,
     /// The terminal opened last, watched until it is clearly running.
     terminal_launch: Option<terminal::Pending>,
+    /// Where text copied in the editor goes besides the yank buffer; `None`
+    /// keeps it in kiekin (`App::new`, so tests never touch the real
+    /// clipboard).
+    system_clipboard: Option<SystemClipboard>,
+    /// The editor's yank buffer (^C/^X/^K…) while no editor is open, so ^Y
+    /// pastes it into the next file. Only in memory, for this session.
+    yank: String,
+    /// The clipboard program started last, watched for an early failure.
+    clipboard_launch: Option<sysclip::Pending>,
+    /// An OSC 52 sequence the main loop writes to the terminal
+    /// (`take_terminal_output`).
+    terminal_output: Option<String>,
     /// Git status of `cwd` for the file list frame; `None` while switched
     /// off (`App::new`, `git_status = false`).
     git: Option<GitView>,
     pub should_quit: bool,
+}
+
+/// The system clipboard for text copied in the editor (`with_system_clipboard`).
+#[derive(Debug)]
+struct SystemClipboard {
+    /// The user's clipboard program (config `clipboard_command`); `None`
+    /// tries the platform's defaults.
+    command: Option<Vec<String>>,
 }
 
 /// Git status of `cwd`: the runs in the background and what is shown.
@@ -282,8 +303,8 @@ const PREVIEW_WAIT: Duration = Duration::from_secs(10);
 /// How often the main loop looks for a preview read in the background.
 const PREVIEW_TICK: Duration = Duration::from_millis(50);
 
-/// How often the main loop checks a just opened terminal for an early
-/// failure.
+/// How often the main loop checks a just opened terminal or clipboard
+/// program for an early failure.
 const TERMINAL_TICK: Duration = Duration::from_millis(100);
 
 /// A paste running in the background and what it has done so far; the
@@ -466,6 +487,10 @@ impl App {
             preview_wait: PREVIEW_WAIT,
             terminal: None,
             terminal_launch: None,
+            system_clipboard: None,
+            yank: String::new(),
+            clipboard_launch: None,
+            terminal_output: None,
             git: None,
             should_quit: false,
         };
@@ -507,6 +532,20 @@ impl App {
     pub fn with_terminal(mut self, custom: Option<terminal::Custom>) -> Self {
         self.terminal = custom;
         self
+    }
+
+    /// Sends text copied in the editor (^C/^X) to the system clipboard as
+    /// `[behavior] clipboard` says, with `command` (config
+    /// `clipboard_command`) or the platform's defaults. Without this call
+    /// copied text stays in kiekin.
+    pub fn with_system_clipboard(mut self, command: Option<Vec<String>>) -> Self {
+        self.system_clipboard = Some(SystemClipboard { command });
+        self
+    }
+
+    /// The OSC 52 sequence to write to the terminal, once.
+    pub fn take_terminal_output(&mut self) -> Option<String> {
+        self.terminal_output.take()
     }
 
     /// Shows the git status of `cwd` in the file list frame, read by
@@ -697,10 +736,39 @@ impl App {
                 }
             }
             Screen::Editor(editor) => {
-                if editor.handle_key(key) == Outcome::Close {
+                let outcome = editor.handle_key(key);
+                if let Some(text) = editor.take_copied() {
+                    self.copy_to_system(&text);
+                }
+                if outcome == Outcome::Close {
                     self.close_editor();
                 }
             }
+        }
+    }
+
+    /// Sends text copied in the editor to the system clipboard, as
+    /// `[behavior] clipboard` says. Success is silent (like the copy
+    /// itself); a failure shows in the editor.
+    fn copy_to_system(&mut self, text: &str) {
+        let Some(system) = &self.system_clipboard else {
+            return;
+        };
+        let delivery = sysclip::copy(self.behavior.clipboard, system.command.as_deref(), text);
+        match delivery {
+            Ok(Delivery::Nothing) => {}
+            Ok(Delivery::Command(pending)) => self.clipboard_launch = Some(pending),
+            Ok(Delivery::Terminal(sequence)) => self.terminal_output = Some(sequence),
+            Err(message) => self.show_clipboard_error(message),
+        }
+    }
+
+    /// A clipboard failure in the editor if it is open, else in the status
+    /// bar.
+    fn show_clipboard_error(&mut self, message: String) {
+        match &mut self.screen {
+            Screen::Editor(editor) => editor.show_error(&message),
+            Screen::Viewer => self.show_error(message),
         }
     }
 
@@ -814,6 +882,8 @@ impl App {
             | Action::ConfirmDiscard
             | Action::OpenSearch
             | Action::SelectAll
+            | Action::CopySelection
+            | Action::CutSelection
             | Action::Reload
             | Action::ConfirmReload
             | Action::SearchNext
@@ -933,7 +1003,11 @@ impl App {
             Editor::open_with(&entry.path, EditorSettings::from(&self.behavior))
         };
         match result {
-            Ok(editor) => self.screen = Screen::Editor(Box::new(editor)),
+            Ok(mut editor) => {
+                // Text copied in another file can be pasted here with ^Y.
+                editor.textarea.set_yank_text(self.yank.as_str());
+                self.screen = Screen::Editor(Box::new(editor));
+            }
             Err(err) => {
                 self.show_error(format!("Cannot edit file ({})", err.reason()));
             }
@@ -1471,6 +1545,9 @@ impl App {
     /// Returns to the viewer with the same directory and selection, and
     /// reloads preview and file info (the file may have been saved).
     fn close_editor(&mut self) {
+        if let Screen::Editor(editor) = &self.screen {
+            self.yank = editor.textarea.yank_text();
+        }
         self.screen = Screen::Viewer;
         self.refresh_preview();
         self.request_git();
@@ -1492,6 +1569,10 @@ impl App {
             .terminal_launch
             .as_ref()
             .map(|_| Instant::now() + TERMINAL_TICK);
+        let clipboard = self
+            .clipboard_launch
+            .as_ref()
+            .map(|_| Instant::now() + TERMINAL_TICK);
         let git = self
             .git
             .as_ref()
@@ -1502,6 +1583,7 @@ impl App {
             .chain(paste)
             .chain(preview)
             .chain(terminal)
+            .chain(clipboard)
             .chain(git)
             .min()
     }
@@ -1529,6 +1611,16 @@ impl App {
                 Poll::Failed(message) => {
                     self.terminal_launch = None;
                     self.show_error(message);
+                }
+            }
+        }
+        if let Some(launch) = &self.clipboard_launch {
+            match launch.poll(now) {
+                sysclip::Poll::Waiting => {}
+                sysclip::Poll::Done => self.clipboard_launch = None,
+                sysclip::Poll::Failed(message) => {
+                    self.clipboard_launch = None;
+                    self.show_clipboard_error(message);
                 }
             }
         }
@@ -3531,6 +3623,125 @@ mod tests {
             Screen::Editor(editor) => editor,
             Screen::Viewer => panic!("editor closed"),
         }
+    }
+
+    // --- copied text: yank buffer across editors, system clipboard ---
+
+    /// Opens `name` in the editor, selects everything and copies it (^C).
+    fn copy_all_of(app: &mut App, name: &str) {
+        select(app, name);
+        app.handle_key(KeyCode::Enter);
+        assert!(is_editing(app));
+        app.handle_key(ctrl('a'));
+        app.handle_key(ctrl('c'));
+    }
+
+    fn with_clipboard(app: App, mode: sysclip::Mode, command: Option<Vec<String>>) -> App {
+        app.with_behavior(Behavior {
+            clipboard: mode,
+            ..Behavior::default()
+        })
+        .with_system_clipboard(command)
+    }
+
+    #[test]
+    fn copied_text_is_pasted_into_the_next_file() {
+        let dir = fixture();
+        let mut app = App::new(dir.path()).unwrap();
+        copy_all_of(&mut app, "A.txt");
+        app.handle_key(KeyCode::Esc);
+        assert!(!is_editing(&app));
+
+        select(&mut app, "b.txt");
+        app.handle_key(KeyCode::Enter);
+        app.handle_key(ctrl('y'));
+        assert_eq!(editor(&app).textarea.lines()[0], "ahello\tworld");
+        // `App::new` leaves the system clipboard alone.
+        assert_eq!(app.take_terminal_output(), None);
+        assert!(app.clipboard_launch.is_none());
+    }
+
+    #[test]
+    fn osc52_sends_the_copied_text_to_the_terminal_once() {
+        let dir = fixture();
+        let mut app = with_clipboard(App::new(dir.path()).unwrap(), sysclip::Mode::Osc52, None);
+        copy_all_of(&mut app, "A.txt");
+        assert_eq!(
+            app.take_terminal_output().as_deref(),
+            Some("\x1b]52;c;YQ==\x07")
+        );
+        assert_eq!(app.take_terminal_output(), None);
+        // Moving the cursor copies nothing.
+        app.handle_key(KeyCode::Left);
+        assert_eq!(app.take_terminal_output(), None);
+    }
+
+    #[test]
+    fn clipboard_off_keeps_the_text_in_kiekin() {
+        let dir = fixture();
+        let command = vec!["/nonexistent/kiekin-copy".to_string()];
+        let mut app = with_clipboard(
+            App::new(dir.path()).unwrap(),
+            sysclip::Mode::Off,
+            Some(command),
+        );
+        copy_all_of(&mut app, "A.txt");
+        assert_eq!(app.take_terminal_output(), None);
+        assert!(app.clipboard_launch.is_none());
+        assert_eq!(editor(&app).message(), None);
+    }
+
+    /// Ticks until the clipboard program is no longer watched.
+    #[cfg(unix)]
+    fn tick_until_copied(app: &mut App) {
+        let end = Instant::now() + Duration::from_secs(10);
+        while app.clipboard_launch.is_some() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+            app.tick(Instant::now());
+        }
+        assert!(app.clipboard_launch.is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_clipboard_command_gets_the_copied_text() {
+        let dir = fixture();
+        let out = tempfile::tempdir().unwrap();
+        let file = out.path().join("clip");
+        let command = vec![
+            "sh".to_string(),
+            "-c".to_string(),
+            format!("cat > '{}'", file.display()),
+        ];
+        let mut app = with_clipboard(
+            App::new(dir.path()).unwrap(),
+            sysclip::Mode::Auto,
+            Some(command),
+        );
+        copy_all_of(&mut app, "b.txt");
+        tick_until_copied(&mut app);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "hello\tworld");
+        assert_eq!(editor(&app).message(), None);
+        assert_eq!(app.take_terminal_output(), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failing_clipboard_command_shows_in_the_editor() {
+        let dir = fixture();
+        let mut app = with_clipboard(
+            App::new(dir.path()).unwrap(),
+            sysclip::Mode::Auto,
+            Some(vec!["false".to_string()]),
+        );
+        copy_all_of(&mut app, "A.txt");
+        tick_until_copied(&mut app);
+        let message = editor(&app).message().unwrap();
+        assert_eq!(message.kind, MessageKind::Error);
+        assert_eq!(
+            message.text,
+            "Clipboard failed: 'false' exited with code 1 – check config 'clipboard_command'"
+        );
     }
 
     /// Lines, modified flag, cursor, search (query and mode) and popup.

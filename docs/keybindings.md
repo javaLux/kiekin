@@ -54,6 +54,8 @@ current view.
 | `Esc` | Close (asks if there are unsaved changes) |
 | `Ctrl+G` | Search (Tab switches text and regex, Enter/`↓`/`↑` jump) |
 | `Ctrl+A` | Select all |
+| `Ctrl+C` / `Ctrl+X` | Copy / cut the selection, also to the system clipboard ([setup](configuration.md#clipboard)) |
+| `Ctrl+Y` | Paste the copied text, also in another file opened later |
 | `Ctrl+T` / `Ctrl+L` | Go to the first / last line (also `Ctrl+Home` / `Ctrl+End`) |
 | `F5` | Reload from disk |
 
